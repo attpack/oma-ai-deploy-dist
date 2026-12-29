@@ -147,11 +147,19 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$AGENT" ]; then
-  echo "Select the agent to wire up:"
-  echo "  1) pi     — Qwen3-8B, all-GPU, fastest (~104 tok/s)"
-  echo "  2) hermes — Qwen3-30B-A3B-2507 MoE, 64K+ ctx required (~37 tok/s)"
-  echo "  3) both   — wire + smoke-test both"
-  echo "  4) skip"
+  echo "Select the agent to wire up (reversible — re-run this script any time to switch)."
+  echo
+  echo "  1) pi     — Omarchy's built-in coding agent + the small Qwen3-8B model."
+  echo "              Fastest (~104 tok/s, fully GPU-resident, ~40K ctx) — snappy for"
+  echo "              everyday edits, but the smallest model, so weakest on hard tasks."
+  echo "  2) hermes — a full-featured agent + the large Qwen3-30B-A3B MoE model."
+  echo "              More capable at coding, but slower (~37 tok/s, partly CPU-offloaded)"
+  echo "              and it requires >=64K ctx — the 8B's ~40K window is too small, so"
+  echo "              Hermes pairs with the 30B (256K native)."
+  echo "  3) both   — wire + smoke-test both, then choose the Omarchy default."
+  echo "  4) skip   — no agent now (add one later: bash scripts/wire-agent.sh)"
+  echo
+  echo "You can change the default agent or model later — nothing here is permanent."
   read -r -p "choice [1-4] " c
   case "$c" in
     1) AGENT=pi ;;
