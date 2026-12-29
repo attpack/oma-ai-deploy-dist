@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "gpus": [
+    {
+      "id": "rx-9070-xt",
+      "name": "AMD Radeon RX 9070 XT",
+      "pci_ids": ["1002:7550"],
+      "vram_bytes_min": 16106127360,
+      "default_backend": "vulkan",
+      "alternative_backends": ["rocm"],
+      "models": [
+        {
+          "id": "qwen3-8b-q4-km",
+          "repo": "unsloth/Qwen3-8B-GGUF",
+          "quant": "Q4_K_M",
+          "name": "Qwen3-8B-GGUF-Q4_K_M",
+          "file": "Qwen3-8B-Q4_K_M.gguf",
+          "min_vram_bytes": 6442450944,
+          "min_ram_bytes": 8589934592,
+          "default": true,
+          "notes": "Safe default: ~5.3 GB, fits entirely in 16 GB VRAM with context headroom."
+        },
+        {
+          "id": "qwen3-30b-a3b-q4-km",
+          "repo": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
+          "quant": "Q4_K_M",
+          "name": "Qwen3-30B-A3B-Instruct-2507-GGUF-Q4_K_M",
+          "file": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
+          "min_vram_bytes": 10737418240,
+          "min_ram_bytes": 17179869184,
+          "default": false,
+          "notes": "MoE (3B active): smarter for assistant duties, partially CPU-offloaded; ~19 GB disk, 16 GB+ RAM."
+        }
+      ]
+    }
+  ]
+}

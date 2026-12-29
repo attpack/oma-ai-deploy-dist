@@ -1,0 +1,24 @@
+[project]
+name = "oma-ai-deploy"
+version = "0.1.0"
+description = "Local AI installer for new Omarchy users: detect hardware, pick a whitelisted model, deploy with Lemonade Server, verify, wire up Pi/Hermes"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+oma-ai = "oma_ai.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[build-system]
+requires = ["uv_build>=0.9.0,<1.0.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "oma_ai"
+module-root = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

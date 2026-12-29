@@ -1,0 +1,134 @@
+"""oma-ai command-line interface.
+
+Subcommands: detect, install-server, install, verify.
+The Textual wizard (Phase 4) will chain these; `oma-ai wizard` is a stub
+until then.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from . import __version__
+from .detect import detect_system
+from .lemonade import (
+    DEFAULT_SERVER_URL,
+    SNAPSHOT_HINT,
+    plan_install_model,
+    plan_install_server,
+    run_plan,
+    verify_server,
+)
+from .whitelist import load_whitelist, match_gpu
+
+
+def cmd_detect(args: argparse.Namespace) -> int:
+    report = detect_system()
+    whitelist = load_whitelist()
+    match = match_gpu(report, whitelist)
+    output = report.to_dict()
+    output["whitelist_match"] = {
+        "gpu_id": match.gpu.id if match.gpu else None,
+        "model_id": match.model.id if match.model else None,
+        "reasons": match.reasons,
+    }
+    print(json.dumps(output, indent=2))
+    return 0
+
+
+def _emit_plan(steps, dry_run: bool, assume_yes: bool) -> int:
+    if dry_run:
+        for index, step in enumerate(steps, start=1):
+            print(f"[{index}/{len(steps)}] {step.description}")
+            if step.command is not None:
+                print("    $ " + " ".join(step.command))
+            if step.snapshot_required:
+                print(f"    ! {SNAPSHOT_HINT}")
+        print("\n(dry run - nothing was executed)")
+        return 0
+    return run_plan(steps, assume_yes=assume_yes)
+
+
+def cmd_install_server(args: argparse.Namespace) -> int:
+    report = detect_system()
+    match = match_gpu(report, load_whitelist())
+    if match.reasons:
+        for reason in match.reasons:
+            print(f"note: {reason}", file=sys.stderr)
+    steps = plan_install_server(match.gpu)
+    return _emit_plan(steps, dry_run=args.dry_run, assume_yes=args.yes)
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    report = detect_system()
+    match = match_gpu(report, load_whitelist())
+    if match.gpu is None:
+        print("error: no whitelisted GPU match - cannot install a model", file=sys.stderr)
+        for reason in match.reasons:
+            print(f"  - {reason}", file=sys.stderr)
+        print("v1 supports the RX 9070 XT only; GPU PRs welcome (see README).", file=sys.stderr)
+        return 1
+    if match.model is None:
+        print("error: GPU matched but no whitelisted model fits this machine", file=sys.stderr)
+        for reason in match.reasons:
+            print(f"  - {reason}", file=sys.stderr)
+        return 1
+    model = match.model
+    if args.model is not None:
+        found = next((m for m in match.gpu.models if m.id == args.model), None)
+        if found is None:
+            available = ", ".join(m.id for m in match.gpu.models)
+            print(f"error: unknown model '{args.model}' (available: {available})", file=sys.stderr)
+            return 2
+        model = found
+    steps = plan_install_model(match.gpu, model)
+    return _emit_plan(steps, dry_run=args.dry_run, assume_yes=args.yes)
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    ok, message = verify_server(args.url or DEFAULT_SERVER_URL)
+    print(message)
+    return 0 if ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="oma-ai",
+        description="Local AI installer for new Omarchy users (v1: RX 9070 XT).",
+    )
+    parser.add_argument("--version", action="version", version=f"oma-ai {__version__}")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    detect = subparsers.add_parser("detect", help="Detect hardware and print a JSON report")
+    detect.set_defaults(handler=cmd_detect)
+
+    install_server = subparsers.add_parser(
+        "install-server", help="Install/configure Lemonade Server"
+    )
+    install_server.add_argument("--dry-run", action="store_true", help="Print the plan only")
+    install_server.add_argument("--yes", action="store_true", help="Skip confirmations")
+    install_server.set_defaults(handler=cmd_install_server)
+
+    install = subparsers.add_parser("install", help="Deploy the whitelisted model")
+    install.add_argument("--dry-run", action="store_true", help="Print the plan only")
+    install.add_argument("--yes", action="store_true", help="Skip confirmations")
+    install.add_argument("--model", help="Pick a non-default whitelisted model by id")
+    install.set_defaults(handler=cmd_install)
+
+    verify = subparsers.add_parser("verify", help="Health-check the local Lemonade server")
+    verify.add_argument("--url", help=f"Server URL (default: {DEFAULT_SERVER_URL})")
+    verify.set_defaults(handler=cmd_verify)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.handler(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

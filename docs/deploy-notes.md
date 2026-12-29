@@ -1,0 +1,117 @@
+# Deploy notes — Lemonade on Omarchy
+
+Field notes from real-hardware deploys (RX 9070 XT / gfx1201, Vulkan,
+2026-12-30). Read this before adding GPUs or models to the whitelist or
+changing `scripts/`. The operational version of this document lives as the
+`omarchy-local-ai-deploy` skill in the maintainer's Hermes profile.
+
+## Preflight (before any system change)
+
+1. `omarchy-snapshot create` — rollback point; confirm with `omarchy-snapshot list`.
+   Known cosmetic bug: `omarchy-i18n: OMARCHY_PATH: unbound variable` prints but
+   the snapshot still works.
+2. Kernel gate (step 4 of `scripts/smoke.sh`): `pacman -Qu | grep -E '^(linux|zen-kernel)'`
+   for pending kernel updates; `[ -d /usr/lib/modules/$(uname -r) ]` for
+   updated-but-not-rebooted. If either fires: update → snapshot → reboot → deploy.
+3. Omarchy blocks raw `sudo pacman -Syu` (pre-transaction hook aborts) — use
+   `omarchy update`, `omarchy pkg add`, `omarchy pkg aur add`.
+
+## Server deploy
+
+- Install: `omarchy pkg aur add lemonade-server` (may resolve from the extra
+  repo; ships CLI + server in one package).
+- **The unit is `lemond.service`** (system service, dedicated `lemonade` user).
+  The `lemonade` CLI is an HTTP client: every config/pull/load fails with
+  "Could not connect" until the server runs —
+  `sudo systemctl enable --now lemond.service` first.
+- Backend: `lemonade config set llamacpp.backend=vulkan` (RX 9070 XT / gfx1201
+  default; ROCm works but is version-pinned). No Flash Attention on
+  gfx1151/gfx1201 in any build — don't chase it.
+- lemond's config dir and model cache are lemonade/root-owned and unreadable by
+  your user — never hand-edit; CLI/API only.
+
+## Model deploy
+
+- Non-interactive pull REQUIRES checkpoint syntax:
+  `lemonade pull <owner/repo>:<QUANT> --source huggingface --alias <id>`.
+  A bare-repo pull prompts for a quant selection and fails under scripts.
+- **`lemonade load` and the OpenAI API resolve the registered name, not the
+  alias**: registered name = `{repo-basename}-{variant}` (e.g.
+  `Qwen3-8B-GGUF-Q4_K_M`). Loading the alias fails with "Failed to fetch model
+  info". This is why `whitelist.json` carries an explicit `name` field.
+- **Slot semantics**: llamacpp "Max Models/Type 1" — `lemonade load`
+  auto-evicts the occupant; no manual unload needed. `lemonade status --json`
+  lists LOADED models only; `/api/v1/models` lists DOWNLOADED ones — never use
+  the API for "what's in the slot".
+- Context: Lemonade's default ctx can be tiny (observed 4096) — load with
+  `--ctx-size N --save-options` to persist. KV ≈ 98 KB/token on 30B-A3B →
+  64K ≈ 6.3 GB (fine on 16 GB VRAM), 256K ≈ 25 GB (needs large-RAM offload).
+- Qwen3 true windows: 8B = 40,960; 30B-A3B-Instruct-2507 = 256K native.
+  **Hermes requires ≥64K context** → only 2507-series-class models qualify.
+- Qwen3 thinking mode eats short responses (empty `content`, full
+  `reasoning_content`): send `chat_template_kwargs: {"enable_thinking": false}`
+  for one-shot checks, or budget ≥1–2k tokens.
+
+## Agent wiring (encoded in `scripts/wire-agent.sh`)
+
+- **Pi** (ships with Omarchy as `pi-coding-agent`): `~/.pi/agent/models.json` →
+  provider `lemonade` with {baseUrl `http://127.0.0.1:13305/api/v1`, api
+  `openai-completions`, apiKey dummy, models [{id: <registered name>}]}. Merge
+  `defaultProvider`/`defaultModel`/`defaultThinkingLevel: "off"` +
+  `modelThinkingLevels` into `~/.pi/agent/settings.json` (preserve existing
+  keys — Omarchy themes live there). One-shot test:
+  `pi -p "Reply with exactly: OK" --no-session`.
+- **Hermes**: `omarchy-install-hermes-cli --now` (the `hermes-desktop` pacman
+  package is an Electron shell WITHOUT the CLI). Configure with
+  `hermes config set` ONLY — never hand-edit config.yaml:
+  `providers.<name>.{name, base_url .../v1, api_mode openai, api_key <dummy>,
+  context_length, models}` and `model.{provider, default}`. Test:
+  `hermes chat -q "Reply with exactly: OK"` (first run prefills a large system
+  prompt — minutes on small GPUs). Always follow the install with
+  `hermes update --yes`: the package seeds a pinned, possibly months-old
+  commit (observed: a September package seeding v0.21.1 while 1.1.x was
+  current). The 0.x→1.x jump verified clean 2026-12-30 (config survived;
+  v1.1.2+3057 answered via Lemonade).
+- **Version layers (update path)**: the `hermes-desktop` pacman package
+  (`omarchy update`) and the git-checkout runtime at `~/.hermes/hermes-agent`
+  (`hermes update`) move independently — `omarchy update` never moves the
+  runtime, so an install seeded at an old release stays old until
+  `hermes update` runs (`--check` reports the gap). `wire-agent.sh` runs
+  `hermes update --yes` after install so every deploy finishes on the current
+  release; ongoing updates are just `hermes update` (the install's declared
+  update mechanism). Never equate package version with runtime
+  version; upstream version strings drift between
+  release tags, `pyproject.toml`, and machines — diagnose by fetching
+  origin, recounting from HEAD, and comparing release tags, never from a
+  single cached `hermes --version` line.
+- **Default agent**: `omarchy default agent --select <pi|hermes>` writes
+  `~/.config/omarchy/defaults/agent` WITHOUT launching (the bare form also opens
+  a terminal — fails over ssh).
+- Single model slot → pair agents with models and swap on demand
+  (pi↔small all-GPU model, hermes↔≥64K model).
+
+## Whitelist model selection (before adding an entry)
+
+- Verify ungated + file exists: HF API `https://huggingface.co/api/models/<repo>`
+  (gated flag) and the file listing for the exact `.gguf`. Repos that 401
+  (observed: bartowski Qwen3-8B-GGUF) — exclude, don't guess.
+- Prefer `unsloth/*-GGUF` repos (reliable, one file per variant). Record the
+  registered `name`, quant, and true context window per model.
+- Agent compatibility is a whitelist constraint: any model an agent must run
+  needs ≥ that agent's minimum ctx (Hermes: 64K as of v0.21).
+
+## Measured baselines (RX 9070 XT 16 GB, Vulkan, 2026-12-30)
+
+| Model | ctx | tok/s gen | tok/s prompt | Notes |
+|---|---|---|---|---|
+| Qwen3-8B-GGUF-Q4_K_M (4.7 GB) | 40960 | 104.5 | 228 | fully GPU-resident |
+| Qwen3-30B-A3B-Instruct-2507-Q4_K_M (17.3 GB) | 65536 | 36.6 | 87.3 | experts partially CPU-offloaded |
+
+## Verification checklist
+
+1. `systemctl is-active lemond.service` → active.
+2. `lemonade status` → target model `ready`, Device gpu, expected ctx.
+3. curl chat-completions with `enable_thinking:false` → non-empty `content`
+   (text landing in `reasoning_content` means thinking leaked).
+4. Agent one-shot (`pi -p` / `hermes chat -q`) → expected token.
+5. `cat ~/.config/omarchy/defaults/agent` → the wired agent.

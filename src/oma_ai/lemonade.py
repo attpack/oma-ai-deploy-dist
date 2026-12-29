@@ -1,0 +1,188 @@
+"""Lemonade Server install / model deploy / verify planner.
+
+Everything is planned as explicit command steps first. Real execution only
+happens with --yes, and every system-modifying step prints an
+omarchy-snapshot reminder (see PROJECT.md repo rules).
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .whitelist import GpuSpec, ModelSpec
+
+DEFAULT_SERVER_URL = "http://127.0.0.1:13305"
+SNAPSHOT_HINT = (
+    "System-modifying step. Take an omarchy-snapshot checkpoint first "
+    "(omarchy-snapshot), then re-run with --yes to proceed."
+)
+
+
+@dataclass
+class Step:
+    description: str
+    command: list[str] | None = None  # None = informational only
+    snapshot_required: bool = False
+    allow_failure: bool = False  # probe steps expected to fail on fresh machines
+
+
+def has_lemonade() -> bool:
+    return shutil.which("lemonade") is not None
+
+
+def lemond_active() -> bool:
+    """True if the system lemond.service unit is currently active."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "is-active", "--quiet", "lemond.service"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _service_steps() -> list[Step]:
+    """Steps to make sure the Lemonade server service is running."""
+    if lemond_active():
+        return [Step("Lemonade server service (lemond.service) is already running")]
+    return [
+        Step(
+            "Enable and start the Lemonade server service (lemond.service)",
+            ["sudo", "systemctl", "enable", "--now", "lemond.service"],
+            snapshot_required=True,
+        ),
+        Step("Give the server a moment to bind its port", ["sleep", "3"]),
+    ]
+
+
+def plan_install_server(gpu: GpuSpec | None) -> list[Step]:
+    """Plan Lemonade Server installation + backend configuration."""
+    steps: list[Step] = [
+        Step(
+            "Check for an existing Lemonade installation",
+            ["lemonade", "--version"],
+            allow_failure=True,  # expected to fail on a fresh machine
+        ),
+    ]
+    if not has_lemonade():
+        steps.append(
+            Step(
+                "Install lemonade-server from the AUR (Omarchy routes AUR via yay)",
+                ["omarchy", "pkg", "aur", "add", "lemonade-server"],
+                snapshot_required=True,
+            )
+        )
+    else:
+        steps.append(
+            Step("Lemonade is already installed - skipping package step")
+        )
+    steps.extend(_service_steps())
+    if gpu is not None:
+        steps.append(
+            Step(
+                f"Set default llama.cpp backend to '{gpu.default_backend}' "
+                f"(alternatives for this GPU: {', '.join(gpu.alternative_backends) or 'none'})",
+                ["lemonade", "config", "set", f"llamacpp.backend={gpu.default_backend}"],
+                snapshot_required=True,
+            )
+        )
+    else:
+        steps.append(
+            Step("No whitelisted GPU match - keeping Lemonade defaults (Vulkan)")
+        )
+    steps.append(Step("Check server status", ["lemonade", "status"], allow_failure=True))
+    return steps
+
+
+def plan_install_model(gpu: GpuSpec, model: ModelSpec) -> list[Step]:
+    """Plan model download + load for a matched GPU/model pair."""
+    # Registry checkpoint syntax: owner/repo:variant (variant == the quant
+    # name on HF GGUF repos). Confirmed on the RX 9070 XT test box: a bare
+    # repo pull prompts for variant selection and fails non-interactively.
+    pull = ["lemonade", "pull", f"{model.repo}:{model.quant}", "--source", "huggingface"]
+    if model.id:
+        pull += ["--alias", model.id]
+    # `lemonade load` resolves the registered name, not pull's alias.
+    # Lemonade names checkpoint pulls "{repo-basename}-{variant}"; the
+    # whitelist can pin it explicitly via ModelSpec.name.
+    load_name = model.name or f"{model.repo.split('/')[-1]}-{model.quant}"
+    steps: list[Step] = [
+        Step(
+            f"Download {model.id} ({model.repo}, {model.quant}) from Hugging Face",
+            pull,
+        ),
+        Step(
+            f"Load the model into the running server (registered name: {load_name})",
+            ["lemonade", "load", load_name],
+        ),
+        Step(
+            "NOTE: exact checkpoint syntax (repo:quant) and per-model backend flags "
+            "must be confirmed on the RX 9070 XT test machine; adjust here if the "
+            "pull grabs the wrong quant",
+        ),
+        Step(
+            "Verify with `oma-ai verify` (and optionally `oma-ai install --dry-run` "
+            "output) before marking the milestone done",
+        ),
+    ]
+    return steps
+
+
+def run_plan(steps: list[Step], assume_yes: bool = False, input_fn: Callable[[str], str] = input) -> int:
+    """Execute a plan step by step. Returns a process exit code."""
+    for index, step in enumerate(steps, start=1):
+        print(f"[{index}/{len(steps)}] {step.description}")
+        if step.command is None:
+            continue
+        print("    $ " + " ".join(step.command))
+        if step.snapshot_required:
+            print(f"    ! {SNAPSHOT_HINT}")
+        if not assume_yes:
+            answer = input_fn("    Proceed? [y/N] ").strip().lower()
+            if answer != "y":
+                print("    skipped by user")
+                continue
+        try:
+            result = subprocess.run(step.command, check=False)
+            returncode = result.returncode
+        except OSError as exc:
+            if step.allow_failure:
+                print(f"    ({exc.__class__.__name__}: {exc} - allowed for this step)")
+                continue
+            print(f"    FAILED: {exc}")
+            return 127
+        if returncode != 0:
+            if step.allow_failure:
+                print(f"    (exit {returncode} - allowed for this step)")
+                continue
+            print(f"    FAILED (exit {returncode})")
+            return returncode
+    return 0
+
+
+def fetch_models(base_url: str = DEFAULT_SERVER_URL, timeout: float = 5.0) -> list[str]:
+    """GET /api/v1/models and return model ids. Raises on failure."""
+    url = base_url.rstrip("/") + "/api/v1/models"
+    request = urllib.request.Request(url)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    return [model.get("id", "") for model in payload.get("data", [])]
+
+
+def verify_server(base_url: str = DEFAULT_SERVER_URL, timeout: float = 5.0) -> tuple[bool, str]:
+    """Health-check the local Lemonade server (OpenAI-compatible endpoint)."""
+    try:
+        models = fetch_models(base_url, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - any failure is a failed health check
+        return False, f"server not reachable at {base_url}: {exc}"
+    if not models:
+        return True, f"server reachable at {base_url}, but no models are loaded yet"
+    return True, f"server OK at {base_url}; models: {', '.join(models)}"
