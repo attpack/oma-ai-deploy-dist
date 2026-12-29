@@ -3,15 +3,16 @@
 #
 # Usage: git clone <repo> && cd oma-ai-deploy && uv sync && bash scripts/smoke.sh
 #
-# Offers two model backends:
-#   lemonade (default) — Lemonade Server + curated Qwen3 models (whitelist).
-#   omarchy            — omarchy-models recipe: Omarchy's built-in local-model
-#                        system picks the best model for this machine and checks
-#                        VRAM/RAM fit for you (no AI knowledge needed).
-#
-# Early steps are read-only. Later steps modify the system: the script pauses to
-# offer an omarchy-snapshot checkpoint. The final step wires a coding agent
-# (Pi/Hermes) to the local model; it is re-runnable via scripts/wire-agent.sh.
+# Flow:
+#   0. Pre-flight: system update / kernel check — runs FIRST and stops before any
+#      work if updates are pending (a pending kernel update means the machine
+#      should be updated + rebooted before anything is deployed on top of it).
+#   1. Choose a model backend:
+#        lemonade (default) — Lemonade Server + curated Qwen3 models (whitelist).
+#        omarchy            — omarchy-models recipe (Omarchy's built-in system).
+#   2. Read-only steps (detect, plan), then an omarchy-snapshot offer, then the
+#      system-modifying deploy steps. The final step wires a coding agent
+#      (Pi/Hermes) to the local model; re-runnable via scripts/wire-agent.sh.
 #
 # Set OMA_AI_BACKEND=lemonade|omarchy to skip the backend prompt (automation).
 set -uo pipefail
@@ -22,59 +23,6 @@ else
   OMA=(uv run oma-ai)
 fi
 
-echo "== choose model backend =="
-echo "  1) oma-ai default — Lemonade Server + curated Qwen3 models."
-echo "     The tested path: small, fast models with an explicit VRAM fit (whitelist)."
-echo "  2) Omarchy recipe — omarchy-models, Omarchy's built-in local-model system."
-echo "     It picks the best model for this machine and checks VRAM/RAM fit for you,"
-echo "     so you don't need to know anything about AI or memory."
-echo
-if [ -n "${OMA_AI_BACKEND:-}" ]; then
-  BACKEND="$OMA_AI_BACKEND"
-  echo "backend (from OMA_AI_BACKEND env): $BACKEND"
-else
-  read -r -p "backend [1-2, default 1] " backend_choice
-  case "$backend_choice" in
-    2) BACKEND=omarchy ;;
-    *) BACKEND=lemonade ;;
-  esac
-fi
-case "$BACKEND" in
-  lemonade|omarchy) echo "using backend: $BACKEND" ;;
-  *) echo "invalid OMA_AI_BACKEND: '$BACKEND' (expected lemonade|omarchy)" >&2; exit 2 ;;
-esac
-echo
-
-# Step totals differ per backend (lemonade has extra server / model-plan steps).
-if [ "$BACKEND" = "lemonade" ]; then
-  echo "== 1/9 detect (read-only) =="
-else
-  echo "== 1/6 detect (read-only) =="
-fi
-"${OMA[@]}" detect | tee /tmp/oma-ai-detect.json || exit 1
-
-if [ "$BACKEND" = "lemonade" ]; then
-  echo
-  echo "== 2/9 whitelist match =="
-  python3 - <<'EOF'
-import json
-d = json.load(open("/tmp/oma-ai-detect.json"))
-m = d["whitelist_match"]
-print("gpu:", m["gpu_id"], "| model:", m["model_id"])
-for r in m["reasons"]:
-    print(" -", r)
-EOF
-
-  echo
-  echo "== 3/9 server plan, dry run (read-only) =="
-  "${OMA[@]}" install-server --dry-run || exit 1
-else
-  echo
-  echo "== 2/6 omarchy-models plan, dry run (read-only) =="
-  "${OMA[@]}" omarchy-model --use --dry-run || exit 1
-fi
-
-echo
 kernel_gate() {
   local reboot_pending=0 updates pending
   if ! command -v pacman >/dev/null 2>&1; then
@@ -111,7 +59,12 @@ kernel_gate() {
   fi
 
   if [ "$reboot_pending" = "1" ]; then
-    echo ">>> Recommended: run 'omarchy update', take an omarchy-snapshot, reboot, then re-run this deploy."
+    echo ">>>"
+    echo ">>> Updates are pending. The safe order is:"
+    echo ">>>   1) omarchy update"
+    echo ">>>   2) omarchy-snapshot create"
+    echo ">>>   3) reboot"
+    echo ">>>   4) re-run this script"
     read -r -p ">>> Deploy on top of the current kernel anyway? [y/N] " ans
     case "$ans" in
       [yY]*) return 0 ;;
@@ -121,28 +74,89 @@ kernel_gate() {
   echo "Kernel state OK for deploy."
   return 0
 }
-if [ "$BACKEND" = "lemonade" ]; then
-  echo "== 4/9 kernel update check (read-only) =="
-else
-  echo "== 3/6 kernel update check (read-only) =="
-fi
+
+# ---- Pre-flight: update / kernel check (FIRST, before anything else) ----
+echo "== update / kernel pre-flight check (read-only) =="
 if ! kernel_gate; then
-  echo "Aborting before any system changes (kernel gate declined)."
+  echo ""
+  echo "Aborting before any work is done. Update the system first, reboot, then re-run."
   exit 1
 fi
-
 echo
-echo ">>> The remaining steps will modify your system."
+
+# ---- Backend choice ----
+echo "== choose model backend =="
+echo "  1) oma-ai default — Lemonade Server + curated Qwen3 models."
+echo "     The tested path: small, fast models with an explicit VRAM fit (whitelist)."
+echo "  2) Omarchy recipe — omarchy-models, Omarchy's built-in local-model system."
+echo "     It picks the best model for this machine and checks VRAM/RAM fit for you,"
+echo "     so you don't need to know anything about AI or memory."
+echo
+if [ -n "${OMA_AI_BACKEND:-}" ]; then
+  BACKEND="$OMA_AI_BACKEND"
+  echo "backend (from OMA_AI_BACKEND env): $BACKEND"
+else
+  read -r -p "backend [1-2, default 1] " backend_choice
+  case "$backend_choice" in
+    2) BACKEND=omarchy ;;
+    *) BACKEND=lemonade ;;
+  esac
+fi
+case "$BACKEND" in
+  lemonade|omarchy) echo "using backend: $BACKEND" ;;
+  *) echo "invalid OMA_AI_BACKEND: '$BACKEND' (expected lemonade|omarchy)" >&2; exit 2 ;;
+esac
+echo
+
+# Step totals differ per backend (the kernel check is now a pre-flight, not a step).
+if [ "$BACKEND" = "lemonade" ]; then
+  echo "== 1/8 detect (read-only) =="
+else
+  echo "== 1/5 detect (read-only) =="
+fi
+"${OMA[@]}" detect | tee /tmp/oma-ai-detect.json || exit 1
+
+if [ "$BACKEND" = "lemonade" ]; then
+  echo
+  echo "== 2/8 whitelist match =="
+  python3 - <<'EOF'
+import json
+d = json.load(open("/tmp/oma-ai-detect.json"))
+m = d["whitelist_match"]
+print("gpu:", m["gpu_id"], "| model:", m["model_id"])
+for r in m["reasons"]:
+    print(" -", r)
+EOF
+
+  echo
+  echo "== 3/8 server plan, dry run (read-only) =="
+  "${OMA[@]}" install-server --dry-run || exit 1
+else
+  echo
+  echo "== 2/5 omarchy-models plan, dry run (read-only) =="
+  "${OMA[@]}" omarchy-model --use --dry-run || exit 1
+fi
+
+# ---- System-modifying steps start here: offer a snapshot rollback point ----
+echo
+echo ">>> The remaining steps install software and download a model."
+echo ">>> A snapshot is a full restore point: if anything goes wrong you can"
+echo ">>> roll the whole system back to this moment. Recommended — but up to you."
+echo
 if command -v omarchy-snapshot >/dev/null 2>&1; then
-  read -r -p ">>> Create an omarchy-snapshot rollback point first? [Y/n] " ans
+  read -r -p ">>> Create an omarchy-snapshot restore point now? [Y/n] " ans
   case "$ans" in
     [nN]*)
-      echo ">>> Skipping snapshot — proceeding without a rollback point."
+      echo ">>> Skipping snapshot — proceeding WITHOUT a rollback point."
+      echo ">>> (You can create one later with: omarchy-snapshot create)"
       ;;
     *)
-      echo ">>> Creating omarchy-snapshot rollback point (enter your password if asked)..."
+      echo ">>> Creating snapshot (enter your password if asked)..."
       if omarchy-snapshot create; then
-        echo ">>> Snapshot created — roll back anytime with: omarchy-snapshot restore"
+        echo ">>> Snapshot created. If anything goes wrong, roll back by either:"
+        echo ">>    - choosing the snapshot during boot, or"
+        echo ">>    - running: omarchy-snapshot restore"
+        echo ">>> (List your snapshots with: omarchy-snapshot list)"
       else
         echo "!! omarchy-snapshot exited with an error — no rollback point confirmed." >&2
         echo ">> Continuing; check 'omarchy-snapshot list', or re-run if you need one." >&2
@@ -155,19 +169,19 @@ fi
 
 if [ "$BACKEND" = "lemonade" ]; then
   echo
-  echo "== 5/9 install Lemonade Server =="
+  echo "== 4/8 install Lemonade Server =="
   "${OMA[@]}" install-server --yes || exit 1
 
   echo
-  echo "== 6/9 model plan, dry run =="
+  echo "== 5/8 model plan, dry run =="
   "${OMA[@]}" install --dry-run || exit 1
 
   echo
-  echo "== 7/9 deploy whitelisted model =="
+  echo "== 6/8 deploy whitelisted model =="
   "${OMA[@]}" install --yes || exit 1
 
   echo
-  echo "== 8/9 verify + quick inference =="
+  echo "== 7/8 verify + quick inference =="
   "${OMA[@]}" verify || exit 1
   # lemonade status --json lists LOADED models; /api/v1/models also lists
   # downloaded ones, so it picks the wrong model when several are registered.
@@ -186,15 +200,40 @@ print(loaded[0] if loaded else "")')
     -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512,\"chat_template_kwargs\":{\"enable_thinking\":false}}"
   echo
   echo
-  echo "== 9/9 agent wiring (interactive; re-runnable standalone) =="
+  echo "== 8/8 agent wiring (interactive; re-runnable standalone) =="
   bash "$(dirname "$0")/wire-agent.sh" --backend lemonade || echo "(agent wiring skipped or failed — the deploy above is already verified)"
 else
   echo
-  echo "== 4/6 deploy omarchy-models recipe model =="
-  "${OMA[@]}" omarchy-model --use --yes || exit 1
+  echo "== 3/5 deploy omarchy-models recipe model =="
+  # Capture the output so the failure can be explained: `omarchy-models use best
+  # text` relies on Omarchy's measured-recipe database, which does not cover
+  # every GPU family (amd-gfx1201 / RX 9070 XT has none yet), so there may be
+  # nothing for Omarchy to "recommend".
+  "${OMA[@]}" omarchy-model --use --yes 2>&1 | tee /tmp/oma-ai-omarchy-deploy.log
+  OMARCHY_DEPLOY_RC=${PIPESTATUS[0]}
+  if [ "$OMARCHY_DEPLOY_RC" -ne 0 ]; then
+    echo ""
+    if grep -qiE "No recommendation|measured on this GPU|not.*measured" /tmp/oma-ai-omarchy-deploy.log; then
+      echo ">> Omarchy could not auto-pick a model for this machine."
+      echo ">>"
+      echo ">> 'omarchy-models use best text' ranks models Omarchy has benchmarked on"
+      echo ">> your GPU family. Your GPU (amd-gfx1201 / RX 9070 XT) has no measured"
+      echo ">> recipes yet, so there is nothing to recommend — a gap in Omarchy's"
+      echo ">> catalog coverage, not a problem with your machine."
+    else
+      echo ">> The omarchy-models deploy failed (exit $OMARCHY_DEPLOY_RC)."
+      echo ">> If it was a memory error, the desktop may be using GPU memory the model"
+      echo ">> needs — closing GPU-heavy apps (or running from a TTY) can help."
+    fi
+    echo ">>"
+    echo ">> The reliable path on this GPU is the oma-ai default backend: Lemonade"
+    echo ">> Server + curated Qwen3 models with an explicit VRAM fit (backend 1)."
+    echo ">> Re-run this script and choose backend 1."
+    exit "$OMARCHY_DEPLOY_RC"
+  fi
 
   echo
-  echo "== 5/6 verify + quick inference (omarchy endpoint) =="
+  echo "== 4/5 verify + quick inference (omarchy endpoint) =="
   OMARCHY_JSON="$("${OMA[@]}" omarchy-model --json)"
   if [ -z "$OMARCHY_JSON" ] || [ "$OMARCHY_JSON" = "null" ]; then
     echo "!! no omarchy model is set up — cannot run the inference test" >&2
@@ -215,7 +254,7 @@ print(d["endpoint"])
     -d "{\"model\":\"$OMARCHY_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512}"
   echo
   echo
-  echo "== 6/6 agent wiring (interactive; re-runnable standalone) =="
+  echo "== 5/5 agent wiring (interactive; re-runnable standalone) =="
   bash "$(dirname "$0")/wire-agent.sh" --backend omarchy || echo "(agent wiring skipped or failed — the deploy above is already verified)"
 fi
 
