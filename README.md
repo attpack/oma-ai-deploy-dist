@@ -4,6 +4,8 @@ Get a local AI running on a fresh Omarchy install: **detect hardware → pick a 
 model from the GPU whitelist → deploy with Lemonade Server → verify → wire up Pi
 (or Hermes)**. Built for Linux beginners; everything runs locally — no cloud, no API keys.
 
+**Download page:** <https://attpack.github.io/oma-ai-deploy-dist/>
+
 > This is the **public distribution** repository (download page + installer).
 > Development happens in a private repo.
 
