@@ -128,6 +128,19 @@ changing `scripts/`. The operational version of this document lives as the
   update can rewrite or break their side, so the Lemonade/whitelist deploy
   stays the default and the fallback.
 
+### Serving-engine decision (why Lemonade stays the default)
+
+- Lemonade is not a llama.cpp replacement — it wraps `llama-server` and adds the
+  management layer this tool sells: model registry (`pull`/`load`), `lemond.service`,
+  auto vulkan/rocm backend, single-slot auto-eviction, and OpenAI/Ollama/Anthropic APIs.
+  At the same model/quant its llama.cpp backend performs on par with raw llama.cpp, so
+  "straight llama.cpp" buys no speed and means rebuilding all of that by hand.
+- Lemonade also accepts a custom `llama-server`/`whisper-server` binary via env var, so a
+  raw-binary migration stays a soft option if ever needed.
+- It matches the maintainer's own stack (workstation runs Lemonade + gufo). Revisit only
+  if Lemonade goes unmaintained, an update breaks the package/service, a needed llama.cpp
+  capability is missing, or `omarchy-models` matures enough to become primary.
+
 ## Measured baselines (RX 9070 XT 16 GB, Vulkan, 2026-12-30)
 
 | Model | ctx | tok/s gen | tok/s prompt | Notes |
