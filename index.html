@@ -60,17 +60,19 @@
     <pre id="cmd">curl -fsSL https://attpack.github.io/oma-ai-deploy-dist/install.sh | bash</pre>
     <button class="copy" onclick="copyCmd(this)">Copy</button>
   </div>
-  <p class="note">Fetches the tool to <code>~/oma-ai-deploy</code> and sets up its
-  Python environment. It does <em>not</em> change your system — the actual deploy is
-  a separate, guided step you run next.</p>
+  <p class="note">Fetches the tool to <code>~/oma-ai-deploy</code>, sets up its
+  Python environment, and <strong>starts the guided deploy automatically</strong> —
+  no second command. It pauses before any system changes and reminds you to take
+  an <code>omarchy-snapshot</code>.</p>
 
-  <h2>Then run the guided deploy</h2>
+  <h2>What happens next</h2>
   <div class="card">
+    <p style="margin:0">The guided deploy starts on its own: detects hardware &rarr;
+    installs Lemonade Server &rarr; pulls a whitelisted model &rarr; verifies
+    inference &rarr; wires up your agent (Pi or Hermes).</p>
+    <p class="note">To run it again later, or rewire your agent:</p>
     <pre style="padding-right:16px">cd ~/oma-ai-deploy
 bash scripts/smoke.sh</pre>
-    <p class="note">Detects hardware &rarr; installs Lemonade Server &rarr; pulls a
-    whitelisted model &rarr; verifies inference &rarr; wires up your agent. It pauses
-    before system changes and reminds you to take an <code>omarchy-snapshot</code>.</p>
   </div>
 
   <h2>Requirements</h2>

@@ -15,16 +15,18 @@ model from the GPU whitelist → deploy with Lemonade Server → verify → wire
 curl -fsSL https://attpack.github.io/oma-ai-deploy-dist/install.sh | bash
 ```
 
-Then run the guided deploy:
+This fetches the tool, sets up its environment, and **starts the guided deploy
+automatically** — no second command. The deploy detects your hardware, installs
+Lemonade Server, pulls a whitelisted model for your GPU, verifies real inference,
+and wires up a coding agent. It pauses before making system changes and reminds
+you to take an `omarchy-snapshot` checkpoint first.
+
+To run the deploy again later (or rewire your agent):
 
 ```bash
 cd ~/oma-ai-deploy
 bash scripts/smoke.sh
 ```
-
-The script detects your hardware, installs Lemonade Server, pulls a whitelisted model
-for your GPU, verifies real inference, and wires up a coding agent. It pauses before
-making system changes and reminds you to take an `omarchy-snapshot` checkpoint first.
 
 ## Requirements
 
