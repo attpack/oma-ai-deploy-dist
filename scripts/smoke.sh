@@ -76,26 +76,42 @@ fi
 
 echo
 kernel_gate() {
-  local pending="" reboot_pending=0
+  local reboot_pending=0 updates pending
   if ! command -v pacman >/dev/null 2>&1; then
-    echo "pacman not found - skipping kernel check (non-Omarchy host?)"""
+    echo "pacman not found - skipping kernel check (non-Omarchy host?)"
     return 0
   fi
-  # Pending kernel-related upgrades (uses the current sync DB; may be stale).
-  pending="$(pacman -Qu 2>/dev/null | grep -E '^(linux|linux-[a-z0-9.-]+|zen-kernel)[[:space:]]' || true)"
-  if [ -n "$pending" ]; then
-    echo "!! Kernel-related updates are pending (run 'sudo pacman -Sy' first for fresh info):"
-    echo "$pending" | sed 's/^/   /'
-    reboot_pending=1
+
+  if command -v omarchy >/dev/null 2>&1; then
+    # Omarchy: authoritative pending-update check. It refreshes the pacman sync
+    # DB, which is stale straight off install media — the fresh-install case
+    # where a bare `pacman -Qu` silently misses a pending kernel update.
+    # Exit 0 = updates pending, exit 1 = up to date.
+    export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+    if updates="$(timeout 90 omarchy update available </dev/null 2>/dev/null)"; then
+      echo "!! System updates are pending (on Omarchy this usually includes the kernel):"
+      printf '%s\n' "$updates" | sed 's/^/   /' | head -25
+      reboot_pending=1
+    fi
+  else
+    # Non-Omarchy fallback: pacman -Qu (may be stale on fresh installs).
+    pending="$(pacman -Qu 2>/dev/null | grep -E '^(linux|linux-[a-z0-9.-]+|zen-kernel)[[:space:]]' || true)"
+    if [ -n "$pending" ]; then
+      echo "!! Kernel-related updates are pending (run 'sudo pacman -Sy' first for fresh info):"
+      echo "$pending" | sed 's/^/   /'
+      reboot_pending=1
+    fi
   fi
+
   # Updated-but-not-rebooted: the running kernel's module dir is gone.
   if [ ! -d "/usr/lib/modules/$(uname -r)" ]; then
     echo "!! Running kernel '$(uname -r)' has no module directory - a kernel update"
     echo "   was installed but the machine has not been rebooted into it."
     reboot_pending=1
   fi
+
   if [ "$reboot_pending" = "1" ]; then
-    echo ">>> Recommended: apply updates, take an omarchy-snapshot, reboot, then deploy."
+    echo ">>> Recommended: run 'omarchy update', take an omarchy-snapshot, reboot, then re-run this deploy."
     read -r -p ">>> Deploy on top of the current kernel anyway? [y/N] " ans
     case "$ans" in
       [yY]*) return 0 ;;
