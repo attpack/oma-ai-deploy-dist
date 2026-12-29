@@ -71,8 +71,26 @@ if ! kernel_gate; then
 fi
 
 echo
-echo ">>> STOP — take an omarchy-snapshot checkpoint before system changes."
-read -r -p ">>> Press Enter to continue, Ctrl-C to abort " _
+echo ">>> The remaining steps will modify your system."
+if command -v omarchy-snapshot >/dev/null 2>&1; then
+  read -r -p ">>> Create an omarchy-snapshot rollback point first? [Y/n] " ans
+  case "$ans" in
+    [nN]*)
+      echo ">>> Skipping snapshot — proceeding without a rollback point."
+      ;;
+    *)
+      echo ">>> Creating omarchy-snapshot rollback point (enter your password if asked)..."
+      if omarchy-snapshot create; then
+        echo ">>> Snapshot created — roll back anytime with: omarchy-snapshot restore"
+      else
+        echo "!! omarchy-snapshot exited with an error — no rollback point confirmed." >&2
+        echo ">> Continuing; check 'omarchy-snapshot list', or re-run if you need one." >&2
+      fi
+      ;;
+  esac
+else
+  echo ">>> omarchy-snapshot not found — skipping rollback point."
+fi
 
 echo
 echo "== 5/9 install Lemonade Server =="
