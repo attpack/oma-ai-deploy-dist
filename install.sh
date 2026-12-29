@@ -34,13 +34,34 @@ command -v uv >/dev/null 2>&1 || { echo "uv could not be installed" >&2; exit 1;
 
 say "Fetching oma-ai-deploy into $INSTALL_DIR"
 if [ -d "$INSTALL_DIR/.git" ]; then
-  git -C "$INSTALL_DIR" pull --ff-only
+  # Existing checkout — only update it if it really is this project's repo, so
+  # we never pull over (or fail cryptically on) an unrelated directory.
+  current_origin="$(git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null || true)"
+  if [ "$current_origin" != "$REPO_URL" ]; then
+    echo "ERROR: $INSTALL_DIR already exists, but it is not a checkout of the" >&2
+    echo "       oma-ai-deploy distribution repository." >&2
+    if [ -n "$current_origin" ]; then
+      echo "       Its git remote is currently: $current_origin" >&2
+    fi
+    echo "       Remove it with:  rm -rf $INSTALL_DIR" >&2
+    echo "       ...then re-run this installer (or set OMA_AI_INSTALL_DIR to" >&2
+    echo "       install somewhere else)." >&2
+    exit 1
+  fi
+  echo "Existing install found — updating to the latest version."
+  git -C "$INSTALL_DIR" checkout -q main 2>/dev/null || true
+  if ! git -C "$INSTALL_DIR" pull --ff-only origin main; then
+    echo "WARNING: local changes blocked a fast-forward. Resetting $INSTALL_DIR" >&2
+    echo "         to the released version (any local edits there are lost)." >&2
+    git -C "$INSTALL_DIR" reset --hard -q origin/main
+  fi
 elif [ -e "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
-  echo "$INSTALL_DIR exists and is not empty (and is not a git checkout)." >&2
-  echo "Remove it, or set OMA_AI_INSTALL_DIR to another path." >&2
+  echo "ERROR: $INSTALL_DIR exists and is not empty, but is not a git checkout." >&2
+  echo "       Remove it, or set OMA_AI_INSTALL_DIR to another path." >&2
   exit 1
 else
-  git clone "$REPO_URL" "$INSTALL_DIR"
+  git clone -q "$REPO_URL" "$INSTALL_DIR"
+  git -C "$INSTALL_DIR" checkout -q main 2>/dev/null || true
 fi
 
 say "Setting up the Python environment"
