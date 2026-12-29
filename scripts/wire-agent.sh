@@ -1,26 +1,46 @@
 #!/usr/bin/env bash
 # wire-agent.sh — Phase 3 agent wiring for oma-ai-deploy (re-runnable).
 #
-# Points a coding agent (Pi or Hermes) at the local Lemonade model, makes it
-# the Omarchy default agent, and smoke-tests it end to end. Safe to re-run at
-# any time; also invoked as the final step of scripts/smoke.sh.
+# Points a coding agent (Pi or Hermes) at a local model, makes it the Omarchy
+# default agent, and smoke-tests it end to end. Safe to re-run at any time;
+# also invoked as the final step of scripts/smoke.sh.
 #
 # Usage:
-#   bash scripts/wire-agent.sh                      # interactive selection
+#   bash scripts/wire-agent.sh                          # interactive selection
 #   bash scripts/wire-agent.sh --agent pi|hermes|both|skip
-#   bash scripts/wire-agent.sh --agent both --yes   # non-interactive
+#   bash scripts/wire-agent.sh --backend lemonade|omarchy
+#   bash scripts/wire-agent.sh --agent both --yes       # non-interactive
 #
-# Model strategy (Lemonade holds ONE llamacpp model at a time):
-#   pi     -> Qwen3-8B-GGUF-Q4_K_M          (fits 16GB VRAM, ~104 tok/s)
-#   hermes -> Qwen3-30B-A3B-Instruct-2507   (native 256K ctx; Hermes requires
-#                                            >= 64K, loaded here at 65536)
+# Backends:
+#   lemonade (default) — Lemonade Server + curated Qwen3 models. It holds ONE
+#       llamacpp model at a time: pi -> Qwen3-8B (~104 tok/s), hermes ->
+#       Qwen3-30B-A3B (Hermes needs >=64K ctx; loaded here at 65536).
+#   omarchy — an omarchy-models recipe model (auto-picked for this machine and
+#       served at an OpenAI-compatible endpoint); both agents share the one model.
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 
+if command -v oma-ai >/dev/null 2>&1; then
+  OMA=(oma-ai)
+else
+  OMA=(uv run oma-ai)
+fi
+
+# ---- backend-aware wiring variables ----
+# Defaults are the tested Lemonade path; --backend omarchy repoints everything
+# at the omarchy-models endpoint (discovered at runtime, see below).
 LEMONADE_URL="http://127.0.0.1:13305"
 MODEL_PI="Qwen3-8B-GGUF-Q4_K_M"
 MODEL_HERMES="Qwen3-30B-A3B-Instruct-2507-GGUF-Q4_K_M"
 HERMES_MIN_CTX=65536
+
+BACKEND="lemonade"
+PROVIDER="lemonade"
+PI_BASE_URL="$LEMONADE_URL/api/v1"
+HERMES_BASE_URL="$LEMONADE_URL/v1"
+PI_MODEL="$MODEL_PI"
+HERMES_MODEL="$MODEL_HERMES"
+HERMES_CTX="$HERMES_MIN_CTX"
 
 log()  { printf '\n== %s ==\n' "$1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -47,6 +67,22 @@ print(loaded[0] if loaded else "")' 2>/dev/null)
   lemonade load "$model" "$@" || return 1
 }
 
+# Start the omarchy-models recipe model (if needed) and wait for its endpoint.
+ensure_omarchy_running() {
+  log "ensuring omarchy model is running: $OMARCHY_MODEL_ID"
+  omarchy-models start "$OMARCHY_MODEL_ID" >/dev/null 2>&1 || true
+  local i
+  for i in $(seq 1 30); do
+    if curl -sf "${OMARCHY_ENDPOINT}/models" >/dev/null 2>&1; then
+      log "omarchy model endpoint is up: $OMARCHY_ENDPOINT"
+      return 0
+    fi
+    sleep 2
+  done
+  log "WARNING: omarchy model endpoint not responding after 60s (continuing anyway)"
+  return 0
+}
+
 install_pi() {
   if have pi; then
     log "pi already installed: $(pi --version 2>&1 | head -1)"
@@ -58,25 +94,27 @@ install_pi() {
   cat > "$HOME/.pi/agent/models.json" <<JSON
 {
   "providers": {
-    "lemonade": {
-      "baseUrl": "$LEMONADE_URL/api/v1",
+    "$PROVIDER": {
+      "baseUrl": "$PI_BASE_URL",
       "api": "openai-completions",
       "apiKey": "***",
-      "models": [ { "id": "$MODEL_PI" } ]
+      "models": [ { "id": "$PI_MODEL" } ]
     }
   }
 }
 JSON
-  python3 - "$HOME/.pi/agent/settings.json" "$MODEL_PI" <<'PY'
+  python3 - "$HOME/.pi/agent/settings.json" "$PROVIDER" "$PI_MODEL" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
+provider = sys.argv[2]
+model = sys.argv[3]
 s = json.loads(p.read_text()) if p.exists() else {}
 s.update({
-    "defaultProvider": "lemonade",
-    "defaultModel": sys.argv[2],
+    "defaultProvider": provider,
+    "defaultModel": model,
     # Qwen3 thinking mode eats the token budget on small local models.
     "defaultThinkingLevel": "off",
-    "modelThinkingLevels": {f"lemonade/{sys.argv[2]}": "off"},
+    "modelThinkingLevels": {f"{provider}/{model}": "off"},
 })
 p.write_text(json.dumps(s, indent=2) + "\n")
 print(f"merged defaults into {p}")
@@ -101,25 +139,33 @@ install_hermes() {
     tail -5 /tmp/oma-ai-hermes-update.log 2>/dev/null
   fi
   # Config via `hermes config set` only — never hand-edit config.yaml.
-  hermes config set providers.lemonade.name lemonade               >/dev/null || return 1
-  hermes config set providers.lemonade.base_url "$LEMONADE_URL/v1" >/dev/null || return 1
-  hermes config set providers.lemonade.api_mode openai             >/dev/null || return 1
-  hermes config set providers.lemonade.api_key local               >/dev/null || return 1  # dummy: unauthenticated LAN server
-  hermes config set providers.lemonade.context_length "$HERMES_MIN_CTX" >/dev/null || return 1
-  hermes config set providers.lemonade.models "[\"$MODEL_HERMES\"]"       >/dev/null || return 1
-  hermes config set model.provider lemonade                        >/dev/null || return 1
-  hermes config set model.default "$MODEL_HERMES"                  >/dev/null || return 1
-  log "hermes configured for $MODEL_HERMES (ctx $HERMES_MIN_CTX)"
+  hermes config set providers.$PROVIDER.name "$PROVIDER"               >/dev/null || return 1
+  hermes config set providers.$PROVIDER.base_url "$HERMES_BASE_URL" >/dev/null || return 1
+  hermes config set providers.$PROVIDER.api_mode openai             >/dev/null || return 1
+  hermes config set providers.$PROVIDER.api_key local               >/dev/null || return 1  # dummy: unauthenticated LAN server
+  hermes config set providers.$PROVIDER.context_length "$HERMES_CTX" >/dev/null || return 1
+  hermes config set providers.$PROVIDER.models "[\"$HERMES_MODEL\"]"       >/dev/null || return 1
+  hermes config set model.provider "$PROVIDER"                        >/dev/null || return 1
+  hermes config set model.default "$HERMES_MODEL"                  >/dev/null || return 1
+  log "hermes configured for $HERMES_MODEL (ctx $HERMES_CTX)"
 }
 
 smoke_pi() {
-  load_model "$MODEL_PI" || return 1
+  if [ "$BACKEND" = "omarchy" ]; then
+    ensure_omarchy_running || return 1
+  else
+    load_model "$PI_MODEL" || return 1
+  fi
   log "pi smoke test"
   timeout 120 pi -p "Reply with exactly: OK" --no-session 2>&1 | tail -3
 }
 
 smoke_hermes() {
-  load_model "$MODEL_HERMES" --ctx-size "$HERMES_MIN_CTX" --save-options || return 1
+  if [ "$BACKEND" = "omarchy" ]; then
+    ensure_omarchy_running || return 1
+  else
+    load_model "$HERMES_MODEL" --ctx-size "$HERMES_CTX" --save-options || return 1
+  fi
   log "hermes smoke test (first run prefills a large system prompt — may take minutes)"
   timeout 560 hermes chat -q "Reply with exactly: OK" 2>&1 | tail -12
 }
@@ -133,31 +179,79 @@ set_default_agent() {
   log "default agent file: $(cat "$HOME/.config/omarchy/defaults/agent" 2>/dev/null)"
 }
 
-# ---- selection ----
+# ---- argument selection ----
 AGENT=""
 ASSUME_YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent)  AGENT="${2:-}"; shift 2 ;;
     --agent=*) AGENT="${1#*=}"; shift ;;
+    --backend) BACKEND="${2:-}"; shift 2 ;;
+    --backend=*) BACKEND="${1#*=}"; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
+# ---- omarchy backend: discover the active model (id + endpoint + context) ----
+if [ "$BACKEND" = "omarchy" ]; then
+  OMARCHY_JSON="$("${OMA[@]}" omarchy-model --json 2>/dev/null)"
+  if [ -z "$OMARCHY_JSON" ] || [ "$OMARCHY_JSON" = "null" ]; then
+    echo "error: no omarchy model is set up yet." >&2
+    echo "       run: ${OMA[*]} omarchy-model --use   (then re-run this script)" >&2
+    exit 1
+  fi
+  {
+    read -r OMARCHY_MODEL_ID
+    read -r OMARCHY_ENDPOINT
+    read -r OMARCHY_CONTEXT
+  } < <(printf '%s' "$OMARCHY_JSON" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d["model_id"])
+print(d["endpoint"])
+print(d["context"])
+')
+  PROVIDER="omarchy-models"
+  PI_BASE_URL="$OMARCHY_ENDPOINT"
+  HERMES_BASE_URL="$OMARCHY_ENDPOINT"
+  PI_MODEL="$OMARCHY_MODEL_ID"
+  HERMES_MODEL="$OMARCHY_MODEL_ID"
+  HERMES_CTX="$OMARCHY_CONTEXT"
+  log "omarchy backend: model=$OMARCHY_MODEL_ID endpoint=$OMARCHY_ENDPOINT ctx=$OMARCHY_CONTEXT"
+  if [ "${OMARCHY_CONTEXT:-0}" -lt 65536 ] 2>/dev/null; then
+    log "NOTE: this model's context ($OMARCHY_CONTEXT) is below Hermes's 64K minimum —"
+    log "      Hermes may refuse it; Pi will still work."
+  fi
+elif [ "$BACKEND" != "lemonade" ]; then
+  echo "unknown backend: $BACKEND (expected lemonade|omarchy)" >&2
+  exit 2
+fi
+
+# ---- agent selection ----
 if [ -z "$AGENT" ]; then
   echo "Select the agent to wire up (reversible — re-run this script any time to switch)."
   echo
-  echo "  1) pi     — Omarchy's built-in coding agent + the small Qwen3-8B model."
-  echo "              Fastest (~104 tok/s, fully GPU-resident, ~40K ctx) — snappy for"
-  echo "              everyday edits, but the smallest model, so weakest on hard tasks."
-  echo "  2) hermes — a full-featured agent + the large Qwen3-30B-A3B MoE model."
-  echo "              More capable at coding, but slower (~37 tok/s, partly CPU-offloaded)"
-  echo "              and it requires >=64K ctx — the 8B's ~40K window is too small, so"
-  echo "              Hermes pairs with the 30B (256K native)."
-  echo "  3) both   — wire + smoke-test both, then choose the Omarchy default."
-  echo "  4) skip   — no agent now (add one later: bash scripts/wire-agent.sh)"
+  if [ "$BACKEND" = "omarchy" ]; then
+    echo "  Backend: the omarchy-models recipe model ($OMARCHY_MODEL_ID) — both agents"
+    echo "  share the single model omarchy-models picked for this machine."
+    echo
+    echo "  1) pi     — Omarchy's built-in coding agent (lighter, snappy interface)."
+    echo "  2) hermes — a full-featured agent (stronger on hard tasks, bigger system prompt)."
+    echo "  3) both   — wire + smoke-test both, then choose the Omarchy default."
+    echo "  4) skip   — no agent now (add one later: bash scripts/wire-agent.sh)"
+  else
+    echo "  1) pi     — Omarchy's built-in coding agent + the small Qwen3-8B model."
+    echo "              Fastest (~104 tok/s, fully GPU-resident, ~40K ctx) — snappy for"
+    echo "              everyday edits, but the smallest model, so weakest on hard tasks."
+    echo "  2) hermes — a full-featured agent + the large Qwen3-30B-A3B MoE model."
+    echo "              More capable at coding, but slower (~37 tok/s, partly CPU-offloaded)"
+    echo "              and it requires >=64K ctx — the 8B's ~40K window is too small, so"
+    echo "              Hermes pairs with the 30B (256K native)."
+    echo "  3) both   — wire + smoke-test both, then choose the Omarchy default."
+    echo "  4) skip   — no agent now (add one later: bash scripts/wire-agent.sh)"
+  fi
   echo
   echo "You can change the default agent or model later — nothing here is permanent."
   read -r -p "choice [1-4] " c

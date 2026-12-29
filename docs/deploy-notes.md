@@ -8,8 +8,10 @@ changing `scripts/`. The operational version of this document lives as the
 ## Preflight (before any system change)
 
 1. `omarchy-snapshot create` — rollback point; confirm with `omarchy-snapshot list`.
-   Known cosmetic bug: `omarchy-i18n: OMARCHY_PATH: unbound variable` prints but
-   the snapshot still works.
+   Over ssh/non-login shells `OMARCHY_PATH` is unset and `omarchy-i18n:47`
+   (`set -u`) ABORTS any omarchy-* script (exit 1) — not just cosmetic. Fix:
+   `export OMARCHY_PATH=/usr/share/omarchy` (the omarchy-models code path does
+   this via `setdefault` in `omarchy_models._env()`).
 2. Kernel gate (step 4 of `scripts/smoke.sh`): `pacman -Qu | grep -E '^(linux|zen-kernel)'`
    for pending kernel updates; `[ -d /usr/lib/modules/$(uname -r) ]` for
    updated-but-not-rebooted. If either fires: update → snapshot → reboot → deploy.
@@ -99,6 +101,32 @@ changing `scripts/`. The operational version of this document lives as the
   registered `name`, quant, and true context window per model.
 - Agent compatibility is a whitelist constraint: any model an agent must run
   needs ≥ that agent's minimum ctx (Hermes: 64K as of v0.21).
+
+## Omarchy-models backend (parallel option, 2026-12-30)
+
+- `omarchy-models` (Omarchy ≥4.6) is Omarchy's built-in local-model system:
+  `omarchy models use best text` picks a recipe for the machine and checks
+  RAM/VRAM fit itself — zero AI knowledge needed. Served OpenAI-compatible at
+  `http://127.0.0.1:11435/v1`; `omarchy-models status` gives id/runtime/state/
+  endpoint/context (parsed by `src/oma_ai/omarchy_models.py`).
+- Subcommands: `use list status start stop hold update remove share network
+  pair forget logs link`. `use` has NO dry-run and takes `best` or a recipe id.
+- **Catalog reality on amd-gfx1201/16 GB (2026-12-30):** 23 recipes, only 4
+  available; only text LLM = Inkling 2 Mini (11.5 GiB pull, 65536 ctx, needs
+  4 GiB RAM + 15 GiB GPU-addressable). No Qwen3-8B/30B at all. The catalog is
+  young — re-check before trusting "limited" as permanent.
+- **GPU contention is a hard limit:** a 15 GiB recipe and Lemonade's ~15 GiB
+  resident model cannot coexist on 16 GB. The omarchy backend therefore skips
+  the Lemonade install entirely; switching backends means one stack's model is
+  simply not loaded while the other runs.
+- Skills: `omarchy-agent-skills-link` links Omarchy's agent skills into every
+  harness (`~/.hermes/skills/`, `~/.pi/agent/skills/` — the Pi side only from
+  4.6.3 on). Skills attach to the harness, not the model.
+- Hermes accepts the hyphenated provider key `omarchy-models` (verified via
+  `hermes config set/unset`).
+- This backend is deliberately PARALLEL to the whitelist path: an Omarchy
+  update can rewrite or break their side, so the Lemonade/whitelist deploy
+  stays the default and the fallback.
 
 ## Measured baselines (RX 9070 XT 16 GB, Vulkan, 2026-12-30)
 

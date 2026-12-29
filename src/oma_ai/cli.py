@@ -21,6 +21,11 @@ from .lemonade import (
     run_plan,
     verify_server,
 )
+from .omarchy_models import (
+    active_model,
+    omarchy_models_available,
+    plan_use_recipe,
+)
 from .whitelist import load_whitelist, match_gpu
 
 
@@ -93,6 +98,40 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_omarchy_model(args: argparse.Namespace) -> int:
+    """Set up (or just report) an omarchy-models recipe model.
+
+    Default action reports the active model; ``--use`` sets one up first.
+    omarchy-models picks the model and checks VRAM/RAM fit, so the user never
+    has to reason about model size or memory.
+    """
+    if not omarchy_models_available():
+        print(
+            "error: omarchy-models not found — is this an Omarchy system?",
+            file=sys.stderr,
+        )
+        return 1
+    if args.use:
+        steps = plan_use_recipe(args.recipe)
+        rc = _emit_plan(steps, dry_run=args.dry_run, assume_yes=args.yes)
+        if rc != 0:
+            return rc
+    info = active_model()
+    if args.json:
+        print(json.dumps(info, indent=2))
+        return 0
+    if info is None:
+        print("No omarchy model is set up yet.")
+        print("Set one up with: oma-ai omarchy-model --use")
+        return 0
+    state = "active" if info["active"] else "inactive"
+    print(f"model:    {info['model_id']} ({info['name']})")
+    print(f"endpoint: {info['endpoint']}")
+    print(f"context:  {info['context']}")
+    print(f"state:    {state}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="oma-ai",
@@ -120,6 +159,35 @@ def build_parser() -> argparse.ArgumentParser:
     verify = subparsers.add_parser("verify", help="Health-check the local Lemonade server")
     verify.add_argument("--url", help=f"Server URL (default: {DEFAULT_SERVER_URL})")
     verify.set_defaults(handler=cmd_verify)
+
+    omarchy_model = subparsers.add_parser(
+        "omarchy-model",
+        help=(
+            "Set up / report an omarchy-models recipe model "
+            "(auto-picked for this machine — no AI/VRAM knowledge needed)"
+        ),
+    )
+    omarchy_model.add_argument(
+        "--use",
+        action="store_true",
+        help="set up + run a recipe (default action: just report the active model)",
+    )
+    omarchy_model.add_argument(
+        "--recipe",
+        help="recipe id to pass to --use (default: the best text model for this machine)",
+    )
+    omarchy_model.add_argument(
+        "--json",
+        action="store_true",
+        help="print the active model as JSON (for scripts / agent wiring)",
+    )
+    omarchy_model.add_argument(
+        "--dry-run", action="store_true", help="with --use: print the plan only"
+    )
+    omarchy_model.add_argument(
+        "--yes", action="store_true", help="with --use: skip confirmations"
+    )
+    omarchy_model.set_defaults(handler=cmd_omarchy_model)
 
     return parser
 

@@ -51,9 +51,10 @@
   <span class="badge">Omarchy Linux</span>
   <h1>oma-ai-deploy <span class="sub">/ local AI, zero cloud</span></h1>
   <p class="lede">Get a local AI running on a fresh Omarchy install. It detects your
-  hardware, picks a vetted model for your GPU, deploys it with Lemonade&nbsp;Server,
-  verifies real inference, and wires up a coding agent (Pi or Hermes). No cloud,
-  no API keys.</p>
+  hardware, then deploys a model for your GPU &mdash; either the curated
+  whitelist via Lemonade&nbsp;Server, or Omarchy's built-in <code>omarchy-models</code>
+  system &mdash; verifies real inference, and wires up a coding agent (Pi or
+  Hermes). No cloud, no API keys.</p>
 
   <h2>Install</h2>
   <div class="install">
@@ -68,8 +69,10 @@
   <h2>What happens next</h2>
   <div class="card">
     <p style="margin:0">The guided deploy starts on its own: detects hardware &rarr;
-    installs Lemonade Server &rarr; pulls a whitelisted model &rarr; verifies
-    inference &rarr; wires up your agent (Pi or Hermes).</p>
+    you pick a backend &mdash; the curated whitelist (Lemonade&nbsp;Server) or
+    Omarchy's built-in <code>omarchy-models</code> (picks and fits the model for
+    you) &rarr; deploys the model &rarr; verifies inference &rarr; wires up your
+    agent (Pi or Hermes).</p>
     <p class="note">To run it again later, or rewire your agent:</p>
     <pre style="padding-right:16px">cd ~/oma-ai-deploy
 bash scripts/smoke.sh</pre>

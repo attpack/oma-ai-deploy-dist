@@ -16,10 +16,19 @@ curl -fsSL https://attpack.github.io/oma-ai-deploy-dist/install.sh | bash
 ```
 
 This fetches the tool, sets up its environment, and **starts the guided deploy
-automatically** — no second command. The deploy detects your hardware, installs
-Lemonade Server, pulls a whitelisted model for your GPU, verifies real inference,
-and wires up a coding agent. It pauses before making system changes and reminds
-you to take an `omarchy-snapshot` checkpoint first.
+automatically** — no second command. The deploy detects your hardware, then you
+pick one of **two model backends**:
+
+1. **oma-ai default** — installs Lemonade Server and pulls a whitelisted model
+   for your GPU (explicit VRAM fit, fully tested).
+2. **Omarchy recipe** — uses `omarchy-models`, Omarchy's built-in local-model
+   system. It picks the best model for your machine and checks VRAM/RAM fit for
+   you — no AI knowledge needed.
+
+Either way it verifies real inference and wires up a coding agent. It pauses
+before making system changes and reminds you to take an `omarchy-snapshot`
+checkpoint first. (The two backends each want a full GPU on small cards — they
+are alternatives, not a pair.)
 
 To run the deploy again later (or rewire your agent):
 
@@ -47,17 +56,17 @@ with your GPU model and we'll evaluate it.
 ## What it does
 
 1. `oma-ai detect` — reports your GPU, VRAM, RAM, and OS.
-2. Matches your GPU against a curated whitelist of vetted models.
-3. Installs and configures Lemonade Server.
-4. Pulls and loads the whitelisted model for your GPU.
-5. Verifies the server is answering and runs a quick inference test.
-6. Wires up a coding agent (Pi or Hermes) against your local model.
+2. You pick a backend: the curated whitelist (Lemonade Server), or Omarchy's
+   own `omarchy-models` system (picks + fits the model for you).
+3. Deploys the model (whitelist pull, or `omarchy models use best text`).
+4. Verifies the server is answering and runs a quick inference test.
+5. Wires up a coding agent (Pi or Hermes) against your local model.
 
 ## Layout
 
 ```
-src/oma_ai/        the oma-ai CLI (detect, whitelist, lemonade, cli)
-scripts/smoke.sh   guided end-to-end deploy (9 steps)
+src/oma_ai/        the oma-ai CLI (detect, whitelist, lemonade, omarchy_models, cli)
+scripts/smoke.sh   guided end-to-end deploy (backend choice + deploy steps)
 scripts/wire-agent.sh  (re-)wire Pi / Hermes to the local model
 docs/deploy-notes.md   platform quirks found on real hardware
 ```
