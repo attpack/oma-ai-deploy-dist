@@ -15,9 +15,12 @@ changing `scripts/`. The operational version of this document lives as the
    (`set -u`) ABORTS any omarchy-* script (exit 1) — not just cosmetic. Fix:
    `export OMARCHY_PATH=/usr/share/omarchy` (the omarchy-models code path does
    this via `setdefault` in `omarchy_models._env()`).
-2. Kernel gate (step 4 of `scripts/smoke.sh`): `pacman -Qu | grep -E '^(linux|zen-kernel)'`
-   for pending kernel updates; `[ -d /usr/lib/modules/$(uname -r) ]` for
-   updated-but-not-rebooted. If either fires: update → snapshot → reboot → deploy.
+2. Kernel/update gate — now the FIRST thing `scripts/smoke.sh` does (pre-flight,
+   before the backend menu): `omarchy update available` (exit 0 = updates pending;
+   refreshes the stale sync DB a fresh install carries, which `pacman -Qu` misses);
+   `[ -d /usr/lib/modules/$(uname -r) ]` for updated-but-not-rebooted. Pending
+   updates abort the script: update → snapshot → reboot → deploy. To update:
+   Super+Space → "Update..." → Omarchy (menu-first), or `omarchy update`.
 3. Omarchy blocks raw `sudo pacman -Syu` (pre-transaction hook aborts) — use
    `omarchy update`, `omarchy pkg add`, `omarchy pkg aur add`.
 

@@ -61,7 +61,7 @@ kernel_gate() {
   if [ "$reboot_pending" = "1" ]; then
     echo ">>>"
     echo ">>> Updates are pending. The safe order is:"
-    echo ">>>   1) omarchy update"
+    echo ">>>   1) update: Super+Space → Update... → Omarchy (or CLI: omarchy update)"
     echo ">>>   2) omarchy-snapshot create"
     echo ">>>   3) reboot"
     echo ">>>   4) re-run this script"
