@@ -76,20 +76,22 @@ else
   exit 1
 fi
 
-cat <<EOF
-
-Installation complete.
-
-To deploy local AI on this machine, run the guided setup:
-
-    cd $INSTALL_DIR
-    bash scripts/smoke.sh
-
-It detects your hardware, installs Lemonade Server, pulls a whitelisted model
-for your GPU, verifies real inference, and wires up a coding agent (Pi/Hermes).
-It pauses before making system changes and reminds you to take an
-omarchy-snapshot checkpoint first.
-
-Download page + docs: https://attpack.github.io/oma-ai-deploy-dist/
-
-EOF
+# Hand off to the interactive guided deploy, so the user goes straight from the
+# curl command into the setup — no second command to run.
+#
+# Two things this has to handle:
+#   * `curl | bash` occupies stdin with the script text, which would break
+#     smoke.sh's keyboard prompts — so re-attach stdin to the controlling
+#     terminal (/dev/tty).
+#   * smoke.sh runs `uv run oma-ai`, which must happen inside the install
+#     directory, so cd there first.
+# If there's no terminal to read from (scripted/CI run), print the command.
+echo
+echo "Install complete — starting the guided AI setup."
+if [ -t 0 ]; then
+  cd "$INSTALL_DIR" && exec bash scripts/smoke.sh
+elif exec 3</dev/tty 2>/dev/null; then
+  cd "$INSTALL_DIR" && exec bash scripts/smoke.sh <&3
+else
+  printf '\nStart the guided setup with:\n\n    cd %s && bash scripts/smoke.sh\n\n' "$INSTALL_DIR"
+fi
