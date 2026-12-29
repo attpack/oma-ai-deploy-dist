@@ -23,10 +23,68 @@ else
   OMA=(uv run oma-ai)
 fi
 
+# ---- Presentation helpers (colour, boxes, symbols, pauses) ----
+# Colour auto-disables when stdout isn't a terminal or NO_COLOR is set, so the
+# script stays clean when piped or run under automation.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  R=$'\033[0m'; B=$'\033[1m'; D=$'\033[2m'
+  RED=$'\033[31m'; GRN=$'\033[32m'; YLW=$'\033[33m'; BLU=$'\033[34m'; CYN=$'\033[36m'
+else
+  R=''; B=''; D=''; RED=''; GRN=''; YLW=''; BLU=''; CYN=''
+fi
+
+hr() { printf '%s\n' "${D}────────────────────────────────────────────────────────────${R}"; }
+
+title() {
+  hr
+  printf '%s\n' "${B}${CYN} 🍜 oma-ai-deploy${R}   ${D}local AI for Omarchy${R}"
+  hr
+}
+
+# Step banner: step "1/8" "detect (read-only)"
+step() { printf '\n%s\n' "${B}${CYN}▌${R} ${B}$1${R} ${D}$2${R}"; }
+
+ok()   { printf '%s\n' "${GRN}  ✓${R} $*"; }
+err()  { printf '%s\n' "${RED}  ✗${R} $*" >&2; }
+warn() { printf '%s\n' "${YLW}  ⚠${R} $*"; }
+info() { printf '%s\n' "${BLU}  ℹ${R} $*"; }
+proc() { printf '%s\n' "${D}      $*${R}"; }
+
+# Boxed panel of plain-text lines (keep the body ASCII — width is by char count).
+panel() {
+  local -a lines=("$@")
+  local line width=0 fill
+  for line in "${lines[@]}"; do
+    (( ${#line} > width )) && width=${#line}
+  done
+  fill=$(printf '─%.0s' $(seq 1 $((width + 2))))
+  printf '%s\n' "${CYN}╭${fill}╮${R}"
+  for line in "${lines[@]}"; do
+    printf '%s\n' "${CYN}│${R} $(printf '%-*s' "$width" "$line") ${CYN}│${R}"
+  done
+  printf '%s\n' "${CYN}╰${fill}╯${R}"
+}
+
+# Deliberate pause so important info isn't missed. Skipped when non-interactive.
+pause() {
+  [ -t 0 ] || return 0
+  printf '\n%s' "${B}▶ Press Enter to continue…${R} "
+  read -r _ || true
+}
+
+# Ask a yes/no-or-default question; returns 0 for yes (default yes), 1 for no.
+ask_yn() {  # ask_yn "question [Y/n] " -> sets reply
+  read -r -p "${B}${CYN}▶${R} $1" reply
+}
+
+title
+
+# ---- Pre-flight: update / kernel check (FIRST, before anything else) ----
+step "pre-flight" "update / kernel check (read-only)"
 kernel_gate() {
   local reboot_pending=0 updates pending
   if ! command -v pacman >/dev/null 2>&1; then
-    echo "pacman not found - skipping kernel check (non-Omarchy host?)"
+    warn "pacman not found - skipping kernel check (non-Omarchy host?)"
     return 0
   fi
 
@@ -37,88 +95,89 @@ kernel_gate() {
     # Exit 0 = updates pending, exit 1 = up to date.
     export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
     if updates="$(timeout 90 omarchy update available </dev/null 2>/dev/null)"; then
-      echo "!! System updates are pending (on Omarchy this usually includes the kernel):"
-      printf '%s\n' "$updates" | sed 's/^/   /' | head -25
+      warn "System updates are pending (on Omarchy this usually includes the kernel):"
+      printf '%s\n' "$updates" | sed 's/^/       /' | head -25
       reboot_pending=1
     fi
   else
     # Non-Omarchy fallback: pacman -Qu (may be stale on fresh installs).
     pending="$(pacman -Qu 2>/dev/null | grep -E '^(linux|linux-[a-z0-9.-]+|zen-kernel)[[:space:]]' || true)"
     if [ -n "$pending" ]; then
-      echo "!! Kernel-related updates are pending (run 'sudo pacman -Sy' first for fresh info):"
-      echo "$pending" | sed 's/^/   /'
+      warn "Kernel-related updates are pending (run 'sudo pacman -Sy' first for fresh info):"
+      printf '%s\n' "$pending" | sed 's/^/       /'
       reboot_pending=1
     fi
   fi
 
   # Updated-but-not-rebooted: the running kernel's module dir is gone.
   if [ ! -d "/usr/lib/modules/$(uname -r)" ]; then
-    echo "!! Running kernel '$(uname -r)' has no module directory - a kernel update"
-    echo "   was installed but the machine has not been rebooted into it."
+    warn "Running kernel '$(uname -r)' has no module directory - a kernel update"
+    warn "was installed but the machine has not been rebooted into it."
     reboot_pending=1
   fi
 
   if [ "$reboot_pending" = "1" ]; then
-    echo ">>>"
-    echo ">>> Updates are pending. The safe order is:"
-    echo ">>>   1) update: Super+Space → Update... → Omarchy (or CLI: omarchy update)"
-    echo ">>>   2) omarchy-snapshot create"
-    echo ">>>   3) reboot"
-    echo ">>>   4) re-run this script"
-    read -r -p ">>> Deploy on top of the current kernel anyway? [y/N] " ans
-    case "$ans" in
+    echo
+    panel \
+      "Updates are pending. The safe order is:" \
+      "  1) update   - Super+Space > Update... > Omarchy   (or: omarchy update)" \
+      "  2) snapshot - Super+Space > snapshot              (or: omarchy-snapshot create)" \
+      "  3) reboot" \
+      "  4) re-run this script"
+    ask_yn "Deploy on top of the current kernel anyway? [y/N] "
+    case "$reply" in
       [yY]*) return 0 ;;
       *) return 1 ;;
     esac
   fi
-  echo "Kernel state OK for deploy."
+  ok "Kernel state OK for deploy."
   return 0
 }
 
-# ---- Pre-flight: update / kernel check (FIRST, before anything else) ----
-echo "== update / kernel pre-flight check (read-only) =="
 if ! kernel_gate; then
-  echo ""
-  echo "Aborting before any work is done. Update the system first, reboot, then re-run."
+  echo
+  err "Aborting before any work is done. Update the system first, reboot, then re-run."
+  pause
   exit 1
 fi
 echo
 
 # ---- Backend choice ----
-echo "== choose model backend =="
-echo "  1) oma-ai default — Lemonade Server + curated Qwen3 models."
-echo "     The tested path: small, fast models with an explicit VRAM fit (whitelist)."
-echo "  2) Omarchy recipe — omarchy-models, Omarchy's built-in local-model system."
-echo "     It picks the best model for this machine and checks VRAM/RAM fit for you,"
-echo "     so you don't need to know anything about AI or memory."
-echo
+step "choose" "model backend"
+panel \
+  "1) oma-ai default - Lemonade Server + curated Qwen3 models." \
+  "   The tested path: small, fast models with an explicit VRAM fit." \
+  "" \
+  "2) Omarchy recipe - omarchy-models, Omarchy's built-in system." \
+  "   Picks the best model for this machine and checks VRAM/RAM fit" \
+  "   for you - no AI or memory knowledge needed."
 if [ -n "${OMA_AI_BACKEND:-}" ]; then
   BACKEND="$OMA_AI_BACKEND"
-  echo "backend (from OMA_AI_BACKEND env): $BACKEND"
+  info "backend (from OMA_AI_BACKEND env): $BACKEND"
 else
-  read -r -p "backend [1-2, default 1] " backend_choice
+  read -r -p "${B}${CYN}▶${R} backend [1-2, default 1] " backend_choice
   case "$backend_choice" in
     2) BACKEND=omarchy ;;
     *) BACKEND=lemonade ;;
   esac
 fi
 case "$BACKEND" in
-  lemonade|omarchy) echo "using backend: $BACKEND" ;;
-  *) echo "invalid OMA_AI_BACKEND: '$BACKEND' (expected lemonade|omarchy)" >&2; exit 2 ;;
+  lemonade|omarchy) ok "using backend: $BACKEND" ;;
+  *) err "invalid OMA_AI_BACKEND: '$BACKEND' (expected lemonade|omarchy)"; exit 2 ;;
 esac
 echo
 
 # Step totals differ per backend (the kernel check is now a pre-flight, not a step).
 if [ "$BACKEND" = "lemonade" ]; then
-  echo "== 1/8 detect (read-only) =="
+  step "1/8" "detect (read-only)"
 else
-  echo "== 1/5 detect (read-only) =="
+  step "1/5" "detect (read-only)"
 fi
+proc "reading your hardware..."
 "${OMA[@]}" detect | tee /tmp/oma-ai-detect.json || exit 1
 
 if [ "$BACKEND" = "lemonade" ]; then
-  echo
-  echo "== 2/8 whitelist match =="
+  step "2/8" "whitelist match"
   python3 - <<'EOF'
 import json
 d = json.load(open("/tmp/oma-ai-detect.json"))
@@ -128,60 +187,56 @@ for r in m["reasons"]:
     print(" -", r)
 EOF
 
-  echo
-  echo "== 3/8 server plan, dry run (read-only) =="
+  step "3/8" "server plan, dry run (read-only)"
   "${OMA[@]}" install-server --dry-run || exit 1
 else
-  echo
-  echo "== 2/5 omarchy-models plan, dry run (read-only) =="
+  step "2/5" "omarchy-models plan, dry run (read-only)"
   "${OMA[@]}" omarchy-model --use --dry-run || exit 1
 fi
 
 # ---- System-modifying steps start here: offer a snapshot rollback point ----
 echo
-echo ">>> The remaining steps install software and download a model."
-echo ">>> A snapshot is a full restore point: if anything goes wrong you can"
-echo ">>> roll the whole system back to this moment. Recommended — but up to you."
-echo
+panel \
+  "The remaining steps install software and download a model." \
+  "A snapshot is a full restore point: if anything goes wrong you can roll the" \
+  "whole system back to this moment. Recommended - but up to you."
 if command -v omarchy-snapshot >/dev/null 2>&1; then
-  read -r -p ">>> Create an omarchy-snapshot restore point now? [Y/n] " ans
-  case "$ans" in
+  ask_yn "Create an omarchy-snapshot restore point now? [Y/n] "
+  case "$reply" in
     [nN]*)
-      echo ">>> Skipping snapshot — proceeding WITHOUT a rollback point."
-      echo ">>> (You can create one later with: omarchy-snapshot create)"
+      warn "Skipping snapshot - proceeding WITHOUT a rollback point."
+      proc "(You can create one later with: omarchy-snapshot create)"
       ;;
     *)
-      echo ">>> Creating snapshot (enter your password if asked)..."
+      proc "Creating snapshot (enter your password if asked)..."
       if omarchy-snapshot create; then
-        echo ">>> Snapshot created. If anything goes wrong, roll back via the Omarchy"
-        echo ">>> menu (easiest): press Super+Space, type \"snapshot\", pick this one"
-        echo ">>    — it reboots into it and lets you keep the changes or revert them."
-        echo ">>> (CLI alternatives: omarchy-snapshot restore / omarchy-snapshot list)"
+        ok "Snapshot created."
+        info "If anything goes wrong, roll back via the Omarchy menu (easiest):"
+        info "press Super+Space, type \"snapshot\", pick this one - it reboots"
+        info "into it and lets you keep the changes or revert them."
+        proc "(CLI alternatives: omarchy-snapshot restore / omarchy-snapshot list)"
       else
-        echo "!! omarchy-snapshot exited with an error — no rollback point confirmed." >&2
-        echo ">> Continuing; check 'omarchy-snapshot list', or re-run if you need one." >&2
+        err "omarchy-snapshot exited with an error - no rollback point confirmed."
+        warn "Continuing; check 'omarchy-snapshot list', or re-run if you need one."
       fi
       ;;
   esac
 else
-  echo ">>> omarchy-snapshot not found — skipping rollback point."
+  warn "omarchy-snapshot not found - skipping rollback point."
 fi
 
 if [ "$BACKEND" = "lemonade" ]; then
-  echo
-  echo "== 4/8 install Lemonade Server =="
+  step "4/8" "install Lemonade Server"
   "${OMA[@]}" install-server --yes || exit 1
 
-  echo
-  echo "== 5/8 model plan, dry run =="
+  step "5/8" "model plan, dry run"
   "${OMA[@]}" install --dry-run || exit 1
 
-  echo
-  echo "== 6/8 deploy whitelisted model =="
+  step "6/8" "deploy whitelisted model"
+  proc "this downloads the model - it may take a few minutes..."
   "${OMA[@]}" install --yes || exit 1
 
-  echo
-  echo "== 7/8 verify + quick inference =="
+  step "7/8" "verify + quick inference"
   "${OMA[@]}" verify || exit 1
   # lemonade status --json lists LOADED models; /api/v1/models also lists
   # downloaded ones, so it picks the wrong model when several are registered.
@@ -190,21 +245,21 @@ d = json.load(sys.stdin)
 loaded = [m.get("model_name", "") for m in d.get("models", []) if m.get("status") == "ready"]
 print(loaded[0] if loaded else "")')
   if [ -z "$MODEL" ]; then
-    echo "!! no model loaded — cannot run the inference test" >&2
+    err "no model loaded - cannot run the inference test"
     exit 1
   fi
-  echo "inference test against: $MODEL"
+  info "inference test against: $MODEL"
+  proc "sending a test prompt..."
   # enable_thinking=false: Qwen3 thinking mode otherwise eats the token budget.
   curl -s http://127.0.0.1:13305/api/v1/chat/completions \
     -H 'Content-Type: application/json' \
     -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512,\"chat_template_kwargs\":{\"enable_thinking\":false}}"
   echo
-  echo
-  echo "== 8/8 agent wiring (interactive; re-runnable standalone) =="
-  bash "$(dirname "$0")/wire-agent.sh" --backend lemonade || echo "(agent wiring skipped or failed — the deploy above is already verified)"
+
+  step "8/8" "agent wiring (interactive; re-runnable standalone)"
+  bash "$(dirname "$0")/wire-agent.sh" --backend lemonade || warn "(agent wiring skipped or failed - the deploy above is already verified)"
 else
-  echo
-  echo "== 3/5 deploy omarchy-models recipe model =="
+  step "3/5" "deploy omarchy-models recipe model"
   # Capture the output so the failure can be explained: `omarchy-models use best
   # text` relies on Omarchy's measured-recipe database, which does not cover
   # every GPU family (amd-gfx1201 / RX 9070 XT has none yet), so there may be
@@ -212,31 +267,35 @@ else
   "${OMA[@]}" omarchy-model --use --yes 2>&1 | tee /tmp/oma-ai-omarchy-deploy.log
   OMARCHY_DEPLOY_RC=${PIPESTATUS[0]}
   if [ "$OMARCHY_DEPLOY_RC" -ne 0 ]; then
-    echo ""
+    echo
     if grep -qiE "No recommendation|measured on this GPU|not.*measured" /tmp/oma-ai-omarchy-deploy.log; then
-      echo ">> Omarchy could not auto-pick a model for this machine."
-      echo ">>"
-      echo ">> 'omarchy-models use best text' ranks models Omarchy has benchmarked on"
-      echo ">> your GPU family. Your GPU (amd-gfx1201 / RX 9070 XT) has no measured"
-      echo ">> recipes yet, so there is nothing to recommend — a gap in Omarchy's"
-      echo ">> catalog coverage, not a problem with your machine."
+      err "Omarchy could not auto-pick a model for this machine."
+      echo
+      panel \
+        "'omarchy-models use best text' ranks models Omarchy has benchmarked on your" \
+        "GPU family. Your GPU (amd-gfx1201 / RX 9070 XT) has no measured recipes" \
+        "yet, so there is nothing to recommend - a gap in Omarchy's catalog" \
+        "coverage, not a problem with your machine."
     else
-      echo ">> The omarchy-models deploy failed (exit $OMARCHY_DEPLOY_RC)."
-      echo ">> If it was a memory error, the desktop may be using GPU memory the model"
-      echo ">> needs — closing GPU-heavy apps (or running from a TTY) can help."
+      err "The omarchy-models deploy failed (exit $OMARCHY_DEPLOY_RC)."
+      echo
+      panel \
+        "If it was a memory error, the desktop may be using GPU memory the model" \
+        "needs - closing GPU-heavy apps (or running from a TTY) can help."
     fi
-    echo ">>"
-    echo ">> The reliable path on this GPU is the oma-ai default backend: Lemonade"
-    echo ">> Server + curated Qwen3 models with an explicit VRAM fit (backend 1)."
-    echo ">> Re-run this script and choose backend 1."
+    echo
+    panel \
+      "The reliable path on this GPU is the oma-ai default backend: Lemonade" \
+      "Server + curated Qwen3 models with an explicit VRAM fit (backend 1)." \
+      "Re-run this script and choose backend 1."
+    pause
     exit "$OMARCHY_DEPLOY_RC"
   fi
 
-  echo
-  echo "== 4/5 verify + quick inference (omarchy endpoint) =="
+  step "4/5" "verify + quick inference (omarchy endpoint)"
   OMARCHY_JSON="$("${OMA[@]}" omarchy-model --json)"
   if [ -z "$OMARCHY_JSON" ] || [ "$OMARCHY_JSON" = "null" ]; then
-    echo "!! no omarchy model is set up — cannot run the inference test" >&2
+    err "no omarchy model is set up - cannot run the inference test"
     exit 1
   fi
   {
@@ -248,16 +307,22 @@ d = json.load(sys.stdin)
 print(d["model_id"])
 print(d["endpoint"])
 ')
-  echo "inference test against: $OMARCHY_MODEL ($OMARCHY_EP)"
+  info "inference test against: $OMARCHY_MODEL ($OMARCHY_EP)"
+  proc "sending a test prompt..."
   curl -s "$OMARCHY_EP/chat/completions" \
     -H 'Content-Type: application/json' \
     -d "{\"model\":\"$OMARCHY_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512}"
   echo
-  echo
-  echo "== 5/5 agent wiring (interactive; re-runnable standalone) =="
-  bash "$(dirname "$0")/wire-agent.sh" --backend omarchy || echo "(agent wiring skipped or failed — the deploy above is already verified)"
+
+  step "5/5" "agent wiring (interactive; re-runnable standalone)"
+  bash "$(dirname "$0")/wire-agent.sh" --backend omarchy || warn "(agent wiring skipped or failed - the deploy above is already verified)"
 fi
 
 echo
-echo
-echo "SMOKE COMPLETE — paste the full output back to the orchestrator."
+title
+panel \
+  "Deploy complete - the local model is running and verified." \
+  "" \
+  "If anything looks wrong, roll back via Super+Space > snapshot." \
+  "Paste the full output back to the orchestrator."
+pause
