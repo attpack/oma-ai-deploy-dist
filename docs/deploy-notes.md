@@ -8,6 +8,9 @@ changing `scripts/`. The operational version of this document lives as the
 ## Preflight (before any system change)
 
 1. `omarchy-snapshot create` — rollback point; confirm with `omarchy-snapshot list`.
+   **Rollback is best from the Omarchy menu** (Super+Space → type "snapshot"): pick a
+   snapshot to reboot into it, with a keep-changes-or-revert choice — more
+   discoverable for beginners than `omarchy-snapshot restore` (verified 2026-12-30).
    Over ssh/non-login shells `OMARCHY_PATH` is unset and `omarchy-i18n:47`
    (`set -u`) ABORTS any omarchy-* script (exit 1) — not just cosmetic. Fix:
    `export OMARCHY_PATH=/usr/share/omarchy` (the omarchy-models code path does

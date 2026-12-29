@@ -153,10 +153,10 @@ if command -v omarchy-snapshot >/dev/null 2>&1; then
     *)
       echo ">>> Creating snapshot (enter your password if asked)..."
       if omarchy-snapshot create; then
-        echo ">>> Snapshot created. If anything goes wrong, roll back by either:"
-        echo ">>    - choosing the snapshot during boot, or"
-        echo ">>    - running: omarchy-snapshot restore"
-        echo ">>> (List your snapshots with: omarchy-snapshot list)"
+        echo ">>> Snapshot created. If anything goes wrong, roll back via the Omarchy"
+        echo ">>> menu (easiest): press Super+Space, type \"snapshot\", pick this one"
+        echo ">>    — it reboots into it and lets you keep the changes or revert them."
+        echo ">>> (CLI alternatives: omarchy-snapshot restore / omarchy-snapshot list)"
       else
         echo "!! omarchy-snapshot exited with an error — no rollback point confirmed." >&2
         echo ">> Continuing; check 'omarchy-snapshot list', or re-run if you need one." >&2
