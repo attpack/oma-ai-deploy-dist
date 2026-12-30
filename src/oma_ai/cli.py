@@ -16,6 +16,8 @@ from .detect import detect_system
 from .lemonade import (
     DEFAULT_SERVER_URL,
     SNAPSHOT_HINT,
+    has_lemonade,
+    lemond_active,
     plan_install_model,
     plan_install_server,
     run_plan,
@@ -26,11 +28,15 @@ from .omarchy_models import (
     omarchy_models_available,
     plan_use_recipe,
 )
+from .recheck import analyze
 from .reset import (
     build_reset_plan,
+    downloaded_lemonade_models,
+    load_state,
     record_deployment,
     run_reset,
 )
+from .skills import bundled_skills, install_skills, remove_skills, skill_status
 from .whitelist import load_whitelist, match_gpu
 
 
@@ -173,6 +179,95 @@ def cmd_deploy_record(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_recheck(result, lemond_running, models_on_disk) -> None:
+    """Human-readable `oma-ai recheck` report."""
+    if not result.has_deployment:
+        print("No oma-ai deployment is recorded on this machine.")
+        print("Running the installer will do a fresh setup.")
+        return
+    print("An AI deployment is recorded on this machine:")
+    print(f"  backend: {result.backend or '-'}")
+    print(f"  models:  {', '.join(result.recorded_models) or '-'}")
+    print(f"  agents:  {', '.join(result.recorded_agents) or '-'}")
+    if result.recorded_recipes:
+        print(f"  recipes: {', '.join(result.recorded_recipes)}")
+    if result.backend == "lemonade":
+        if lemond_running is None:
+            print("  server:  (couldn't check - is lemonade installed?)")
+        elif lemond_running:
+            on_disk = ", ".join(models_on_disk) if models_on_disk else "(none)"
+            print(f"  server:  lemond is running; on disk: {on_disk}")
+        else:
+            print("  server:  lemond is NOT running")
+    print()
+    if result.backend == "lemonade" and result.gpu_matched:
+        if result.drift:
+            print(f"The current whitelist suggests: {result.suggested_model_name}")
+            print(f"You have right now:             {', '.join(result.recorded_models)}")
+            print("'Update' would install the suggested model and re-wire the agents.")
+        else:
+            print(f"You are on the current whitelist suggestion ({result.suggested_model_name}).")
+        if result.removed_models:
+            print(f"No longer offered by the whitelist: {', '.join(result.removed_models)}")
+    elif result.backend == "lemonade":
+        print("This GPU is not in the current whitelist - no model suggestion.")
+
+
+def cmd_recheck(args: argparse.Namespace) -> int:
+    """Read-only: report an existing deploy + whether the whitelist drifted."""
+    state = load_state()
+    report = detect_system()
+    whitelist = load_whitelist(args.whitelist) if args.whitelist else load_whitelist()
+    result = analyze(state, report, whitelist)
+
+    # Best-effort live checks (lemonade backend only; None = couldn't check).
+    lemond_running: bool | None = None
+    models_on_disk: list[str] | None = None
+    if result.backend == "lemonade" and has_lemonade():
+        lemond_running = lemond_active()
+        if lemond_running:
+            models_on_disk = downloaded_lemonade_models()
+
+    if args.json:
+        payload = result.to_dict()
+        payload["lemond_running"] = lemond_running
+        payload["models_on_disk"] = models_on_disk
+        print(json.dumps(payload, indent=2))
+        return 0
+    _print_recheck(result, lemond_running, models_on_disk)
+    return 0
+
+
+def cmd_skills(args: argparse.Namespace) -> int:
+    """Install/remove the bundled agent skills (benchmark + share)."""
+    agents = ["pi", "hermes"] if args.agent == "both" else [args.agent]
+    if args.action == "install":
+        lines = install_skills(agents)
+        for line in lines:
+            print(line)
+        if not lines:
+            print("no bundled skills found to install")
+        return 0
+    if args.action == "remove":
+        lines = remove_skills(agents)
+        for line in lines:
+            print(line)
+        if not lines:
+            print("no bundled skills installed to remove")
+        return 0
+    # status
+    status = skill_status(agents)
+    names = bundled_skills()
+    if args.json:
+        print(json.dumps({"bundled": names, "status": status}, indent=2))
+        return 0
+    print(f"bundled skills: {', '.join(names) or '(none)'}")
+    for agent, skills in status.items():
+        for name, installed in skills.items():
+            print(f"  {agent}: {name} - {'installed' if installed else 'not installed'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="oma-ai",
@@ -268,6 +363,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--agents", default="", help="comma-separated agents wired (pi,hermes)"
     )
     deploy_record.set_defaults(handler=cmd_deploy_record)
+
+    recheck = subparsers.add_parser(
+        "recheck",
+        help=(
+            "report an existing AI deploy + whether the current whitelist now "
+            "suggests a different model (read-only; used on re-runs)"
+        ),
+    )
+    recheck.add_argument(
+        "--json", action="store_true", help="machine-readable output (for scripts / smoke.sh)"
+    )
+    recheck.add_argument(
+        "--whitelist",
+        help="whitelist JSON to compare against (default: the bundled whitelist)",
+    )
+    recheck.set_defaults(handler=cmd_recheck)
+
+    skills = subparsers.add_parser(
+        "skills",
+        help="Install/remove the bundled agent skills (benchmark + share back)",
+    )
+    skills.add_argument("action", choices=["install", "remove", "status"])
+    skills.add_argument(
+        "--agent", default="both", choices=["pi", "hermes", "both"],
+        help="Which agent(s) to target (default: both)",
+    )
+    skills.add_argument("--json", action="store_true", help="JSON output (status)")
+    skills.set_defaults(handler=cmd_skills)
 
     return parser
 

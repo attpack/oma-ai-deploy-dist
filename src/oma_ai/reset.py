@@ -40,6 +40,7 @@ from typing import Callable
 
 from .lemonade import Step, has_lemonade, lemond_active
 from .omarchy_models import omarchy_models_available, status_models
+from .skills import remove_skills as remove_bundled_skills
 
 STATE_DIR_NAME = "oma-ai-deploy"
 
@@ -85,41 +86,46 @@ def clear_state() -> None:
 # agent config files the wiring touches (backup targets for reset)
 # --------------------------------------------------------------------------
 
-def hermes_config_path() -> Path | None:
-    """Resolve the Hermes config file via ``hermes config path``.
+# The per-provider fields + model keys `hermes config set` writes (see
+# wire-agent.sh install_hermes). Reset un-wires Hermes by unsetting exactly
+# these — never by deleting config.yaml, which also holds unrelated defaults.
+HERMES_PROVIDER_FIELDS = ("name", "base_url", "api_mode", "api_key", "context_length", "models")
 
-    Falls back to the default location. Returns None when Hermes is not
-    installed (nothing to back up). Never reads the file contents.
+
+def hermes_config_path() -> Path:
+    """Resolve the Hermes config file path.
+
+    Resolves to the default location even when Hermes is NOT installed: the
+    wiring records deploy state *before* installing Hermes, so gating on
+    ``which hermes`` meant ``hermes_config`` was never recorded and reset left
+    Hermes pointed at a dead endpoint (the "AI installed but unreachable" state
+    the safety net exists to prevent). When Hermes is on PATH, prefer its own
+    ``hermes config path``. Never reads the file contents.
     """
-    if shutil.which("hermes") is None:
-        return None
-    try:
-        proc = subprocess.run(
-            ["hermes", "config", "path"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return Path(proc.stdout.strip())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    default = Path.home() / ".hermes" / "config.yaml"
-    return default if default.exists() else None
+    if shutil.which("hermes") is not None:
+        try:
+            proc = subprocess.run(
+                ["hermes", "config", "path"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return Path(proc.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return Path.home() / ".hermes" / "config.yaml"
 
 
 def agent_config_paths() -> dict[str, Path]:
     """The config files agent wiring writes to — what reset must restore."""
-    paths = {
+    return {
         "pi_models": Path.home() / ".pi" / "agent" / "models.json",
         "pi_settings": Path.home() / ".pi" / "agent" / "settings.json",
         "default_agent": Path.home() / ".config" / "omarchy" / "defaults" / "agent",
+        "hermes_config": hermes_config_path(),
     }
-    hermes = hermes_config_path()
-    if hermes is not None:
-        paths["hermes_config"] = hermes
-    return paths
 
 
 def backup_agent_configs() -> dict[str, dict]:
@@ -142,11 +148,62 @@ def backup_agent_configs() -> dict[str, dict]:
     return record
 
 
-def restore_agent_configs() -> list[str]:
-    """Restore agent configs from backup; delete ones the wiring created.
+def _hermes_active_provider() -> str | None:
+    """The provider Hermes is currently pointed at — the source of truth for
+    which ``providers.<P>.*`` keys the wiring created. ``None`` if it cannot be
+    read (Hermes absent / config unreadable)."""
+    if shutil.which("hermes") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["hermes", "config", "get", "model.provider"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
-    Returns human-readable log lines. Safe to run repeatedly.
+
+def _unwire_hermes_config(runner: Callable[[list[str]], int]) -> list[str]:
+    """Un-wire Hermes by unsetting the provider keys the wiring wrote.
+
+    Uses ``hermes config unset`` — never hand-edits or deletes config.yaml,
+    which also holds unrelated Hermes defaults. Unsetting an already-absent key
+    exits 1 ("Config key not set"); that is not a failure, just nothing to
+    remove, so it is not reported as an error.
     """
+    if shutil.which("hermes") is None:
+        return ["WARNING: hermes is not installed - left its config in place"]
+    lines: list[str] = []
+    provider = _hermes_active_provider()
+    keys: list[str] = []
+    if provider:
+        keys += [f"providers.{provider}.{f}" for f in HERMES_PROVIDER_FIELDS]
+    else:
+        lines.append("WARNING: could not read hermes model.provider - left providers.* in place")
+    keys += ["model.provider", "model.default"]
+    for key in keys:
+        # A non-zero exit just means the key was not set (or unset failed) - not
+        # fatal for a cleanup step; model.provider/model.default are always tried.
+        if runner(["hermes", "config", "unset", key]) == 0:
+            lines.append(f"unset hermes {key}")
+    lines.append("kept hermes config.yaml (holds unrelated defaults)")
+    return lines
+
+
+def restore_agent_configs(*, runner: Callable[[list[str]], int] | None = None) -> list[str]:
+    """Restore agent configs from backup; undo ones the wiring created.
+
+    Pi / omarchy-default configs the wiring created are deleted; Hermes config
+    is un-wired via ``hermes config unset`` instead of deleted (it holds
+    unrelated defaults). Returns human-readable log lines. Safe to re-run.
+    """
+    runner = runner or _default_runner
     backups = load_state().get("config_backups", {})
     paths = agent_config_paths()
     lines: list[str] = []
@@ -163,8 +220,11 @@ def restore_agent_configs() -> list[str]:
             else:
                 lines.append(f"WARNING: backup missing for {name} ({bak}); left as-is")
         elif path.exists():
-            path.unlink()
-            lines.append(f"removed {name} (did not exist before deploy)")
+            if name == "hermes_config":
+                lines.extend(_unwire_hermes_config(runner))
+            else:
+                path.unlink()
+                lines.append(f"removed {name} (did not exist before deploy)")
     return lines
 
 
@@ -226,10 +286,17 @@ def parse_lemonade_downloaded(text: str) -> list[str]:
     return names
 
 
-def downloaded_lemonade_models() -> list[str]:
-    """Models Lemonade has downloaded (best-effort; ``[]`` if unavailable)."""
+def downloaded_lemonade_models() -> list[str] | None:
+    """Models Lemonade has downloaded.
+
+    Returns ``None`` when detection is unavailable - lemonade not installed,
+    ``lemonade list --downloaded`` errored (most often the server is not
+    running, which exits 1 with "Could not connect"), or the subprocess failed.
+    Returns a list (possibly empty) when detection succeeded, so callers can
+    tell "no models on disk" (empty list) apart from "couldn't check" (None).
+    """
     if not has_lemonade():
-        return []
+        return None
     try:
         proc = subprocess.run(
             ["lemonade", "list", "--downloaded"],
@@ -239,7 +306,9 @@ def downloaded_lemonade_models() -> list[str]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
+    if proc.returncode != 0:
+        return None
     return parse_lemonade_downloaded(proc.stdout)
 
 
@@ -339,21 +408,30 @@ def build_reset_plan(
 ) -> ResetPlan:
     """Assemble the reset plan from recorded state, falling back to detection."""
     state = state if state is not None else load_state()
-    models = list(state.get("models") or [])
+    recorded = list(state.get("models") or [])
     recipes = list(state.get("recipes") or [])
-    if not models and has_lemonade():
-        models = downloaded_lemonade_models()
-    elif models and has_lemonade():
-        # The recorded list can name models the deploy never actually pulled
-        # (wire-agent records both the Pi and the Hermes model so reset can undo
-        # either). Only remove what is really on disk: a recorded-but-absent
-        # model would otherwise surface as an alarming "step failed" even though
-        # the reset succeeded. If detection is unavailable (empty list), keep the
-        # recorded list untouched rather than risk leaving models behind.
-        downloaded = downloaded_lemonade_models()
-        if downloaded:
-            present = set(downloaded)
-            models = [m for m in models if m in present]
+    # Detection distinguishes "no models on disk" (empty list, exit 0) from
+    # "couldn't check" (None: lemonade missing, or `lemonade list` failed, e.g.
+    # the server is down). That distinction is what keeps reset from reporting a
+    # false "step failed": a recorded model that detection confirms is absent is
+    # already gone, and retrying it would only fail against a server with
+    # nothing to delete.
+    downloaded = downloaded_lemonade_models() if has_lemonade() else None
+    if not recorded:
+        models = downloaded or []
+    elif downloaded is None:
+        # Detection unavailable: keep the recorded list and attempt removal -
+        # better to surface a real error than to silently leave models on disk.
+        models = recorded
+    elif not downloaded:
+        # Detection worked and nothing is on disk: the recorded models are
+        # already gone, so there is nothing to remove.
+        models = []
+    else:
+        # Only remove recorded models that are really on disk (wire-agent
+        # records both the Pi and the Hermes model so reset can undo either).
+        present = set(downloaded)
+        models = [m for m in recorded if m in present]
     if not recipes and omarchy_models_available():
         recipes = omarchy_recipes()
     return ResetPlan(
@@ -433,7 +511,11 @@ def run_reset(
             failures += 1
 
     if plan.restore_configs:
-        for line in restore_agent_configs():
+        for line in restore_agent_configs(runner=runner):
+            print(f"  {line}")
+        # The deploy also leaves the benchmark/share skill with the agent;
+        # full undo removes it too (idempotent - a no-op if never installed).
+        for line in remove_bundled_skills(["pi", "hermes"]):
             print(f"  {line}")
 
     # The deploy state is now stale; drop it so a repeat reset starts clean

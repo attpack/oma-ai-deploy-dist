@@ -160,6 +160,80 @@ if ! kernel_gate; then
 fi
 echo
 
+# ---- Re-run detection: is there an existing AI deploy? (read-only) ----
+# The most important re-run is the repair case ("it's broken"), so this floor is
+# pure script - it never depends on a coding agent (which may be the broken
+# part). An agent-led upgrade (v2, docs/redeploy-spec.md) layers on top of the
+# "update" choice later. Degrades gracefully: if recheck can't run or the parse
+# fails, we simply continue with the normal guided flow.
+RECHECK_DEPLOYED=""
+RECHECK_JSON=""
+if RECHECK_JSON="$("${OMA[@]}" recheck --json 2>/dev/null)"; then
+  RECHECK_DEPLOYED=$(RECHECK_JSON="$RECHECK_JSON" python3 -c '
+import json, os
+try:
+    print("yes" if json.loads(os.environ["RECHECK_JSON"]).get("has_deployment") else "no")
+except Exception:
+    print("no")
+' 2>/dev/null || echo "no")
+fi
+
+if [ "$RECHECK_DEPLOYED" = "yes" ]; then
+  step "re-check" "an AI deploy is already on this machine (read-only)"
+  RECHECK_JSON="$RECHECK_JSON" python3 -c '
+import json, os
+d = json.loads(os.environ["RECHECK_JSON"])
+print("  backend: " + (d.get("backend") or "-"))
+print("  models:  " + (", ".join(d.get("recorded_models") or []) or "-"))
+print("  agents:  " + (", ".join(d.get("recorded_agents") or []) or "-"))
+if d.get("backend") == "lemonade" and d.get("gpu_matched"):
+    if d.get("drift"):
+        print()
+        print("  The current whitelist suggests: " + (d.get("suggested_model_name") or "-"))
+        print("  You do not have it yet. Update installs it and re-wires the agents.")
+    else:
+        print("  You are on the current whitelist suggestion.")
+    removed = d.get("removed_models") or []
+    if removed:
+        print("  No longer offered by the whitelist: " + ", ".join(removed))
+'
+  echo
+  if [ -t 0 ]; then
+    panel \
+      "This machine already has an AI deploy. What would you like to do?" \
+      "" \
+      "  1) Update  - follow the current whitelist (install any newly" \
+      "               suggested model, then re-run the guided setup)" \
+      "  2) Revert  - remove the AI setup entirely (oma-ai reset)" \
+      "  3) Exit    - change nothing"
+    rerun_choice=""
+    read -r -p "${B}${CYN}▶${R} choice [1-3, default 1] " rerun_choice
+    case "$rerun_choice" in
+      2)
+        step "revert" "removing the AI setup (oma-ai reset)"
+        if "${OMA[@]}" reset --yes; then
+          ok "Reverted to pre-install. Re-run this script any time for a fresh setup."
+        else
+          err "reset reported an issue - run 'oma-ai reset' again to inspect."
+        fi
+        pause
+        exit 0
+        ;;
+      3)
+        info "Nothing changed. Re-run this script any time."
+        pause
+        exit 0
+        ;;
+      *)
+        ok "Updating to the current whitelist - continuing with the guided setup."
+        ;;
+    esac
+  else
+    info "existing deploy detected; non-interactive run - continuing with the guided setup (update)."
+  fi
+  echo
+fi
+
 # ---- Backend choice ----
 step "choose" "model backend"
 panel \

@@ -318,4 +318,12 @@ if [ "$WIRING_RC" != "0" ]; then
   exit "$WIRING_RC"
 fi
 
+# Leave the benchmark/share skill with the agent we just wired, so the user can
+# ask their agent to "benchmark my model" or "share my setup". Re-runnable;
+# best-effort — a missing skill never fails an otherwise-good deploy.
+if [ "$AGENT" != "skip" ]; then
+  log "installing the oma-ai skills for the agent"
+  "${OMA[@]}" skills install --agent "$AGENT" || log "WARNING: could not install agent skills"
+fi
+
 log "wire-agent complete — launch via the Omarchy menu (Super+Space) or the agent command"
