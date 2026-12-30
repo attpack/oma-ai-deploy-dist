@@ -32,6 +32,9 @@ fi
 LEMONADE_URL="http://127.0.0.1:13305"
 MODEL_PI="Qwen3-8B-GGUF-Q4_K_M"
 MODEL_HERMES="Qwen3-30B-A3B-Instruct-2507-GGUF-Q4_K_M"
+# Whitelist id of the Hermes model (source of truth: src/oma_ai/data/whitelist.json).
+# `oma-ai ensure-model` resolves repo/quant from it, so the download can't drift.
+MODEL_HERMES_ID="qwen3-30b-a3b-q4-km"
 HERMES_MIN_CTX=65536
 
 BACKEND="lemonade"
@@ -164,6 +167,11 @@ smoke_hermes() {
   if [ "$BACKEND" = "omarchy" ]; then
     ensure_omarchy_running || return 1
   else
+    # Hermes pairs with the 30B, which the installer does not pull by default
+    # (only the 8B). Download it now if missing - ensure-model is a no-op when
+    # it is already present, and never loads (load_model below does, with the
+    # 64K ctx Hermes requires).
+    "${OMA[@]}" ensure-model --model "$MODEL_HERMES_ID" || return 1
     load_model "$HERMES_MODEL" --ctx-size "$HERMES_CTX" --save-options || return 1
   fi
   log "hermes smoke test (first run prefills a large system prompt — may take minutes)"

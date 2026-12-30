@@ -18,6 +18,7 @@ from .lemonade import (
     SNAPSHOT_HINT,
     has_lemonade,
     lemond_active,
+    plan_download_model,
     plan_install_model,
     plan_install_server,
     run_plan,
@@ -101,6 +102,41 @@ def cmd_install(args: argparse.Namespace) -> int:
         model = found
     steps = plan_install_model(match.gpu, model)
     return _emit_plan(steps, dry_run=args.dry_run, assume_yes=args.yes)
+
+
+def cmd_ensure_model(args: argparse.Namespace) -> int:
+    """Download a whitelisted model if it is not on disk yet (never loads it).
+
+    Called by scripts/wire-agent.sh before wiring an agent to a non-default
+    model: Hermes pairs with the 30B, which the installer does not pull by
+    default (only the 8B). Loading is left to the caller because it needs
+    agent-specific flags (``--ctx-size``) and the loader skips an
+    already-loaded model, which would pin the wrong context window.
+    """
+    report = detect_system()
+    match = match_gpu(report, load_whitelist())
+    if match.gpu is None:
+        print("error: no whitelisted GPU match - cannot resolve a model", file=sys.stderr)
+        for reason in match.reasons:
+            print(f"  - {reason}", file=sys.stderr)
+        return 1
+    model = match.model
+    if args.model is not None:
+        found = next((m for m in match.gpu.models if m.id == args.model), None)
+        if found is None:
+            available = ", ".join(m.id for m in match.gpu.models)
+            print(f"error: unknown model '{args.model}' (available: {available})", file=sys.stderr)
+            return 2
+        model = found
+    if model is None:
+        print("error: GPU matched but no whitelisted model fits this machine", file=sys.stderr)
+        return 1
+    load_name = model.name or f"{model.repo.split('/')[-1]}-{model.quant}"
+    downloaded = downloaded_lemonade_models() if has_lemonade() else None
+    if downloaded is not None and load_name in downloaded:
+        print(f"already downloaded: {load_name}")
+        return 0
+    return run_plan(plan_download_model(match.gpu, model), assume_yes=True)
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
@@ -291,6 +327,15 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--yes", action="store_true", help="Skip confirmations")
     install.add_argument("--model", help="Pick a non-default whitelisted model by id")
     install.set_defaults(handler=cmd_install)
+
+    ensure_model = subparsers.add_parser(
+        "ensure-model",
+        help="Download a whitelisted model if missing, without loading it (used by wire-agent.sh)",
+    )
+    ensure_model.add_argument(
+        "--model", help="Whitelisted model id to ensure (default: the GPU's default model)"
+    )
+    ensure_model.set_defaults(handler=cmd_ensure_model)
 
     verify = subparsers.add_parser("verify", help="Health-check the local Lemonade server")
     verify.add_argument("--url", help=f"Server URL (default: {DEFAULT_SERVER_URL})")

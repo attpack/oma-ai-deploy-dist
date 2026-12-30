@@ -102,37 +102,56 @@ def plan_install_server(gpu: GpuSpec | None) -> list[Step]:
     return steps
 
 
-def plan_install_model(gpu: GpuSpec, model: ModelSpec) -> list[Step]:
-    """Plan model download + load for a matched GPU/model pair."""
+def plan_download_model(gpu: GpuSpec, model: ModelSpec) -> list[Step]:
+    """Plan ONLY the download (pull) of a whitelisted model - no load step.
+
+    ``oma-ai ensure-model`` uses this so the agent-wiring step can guarantee a
+    non-default model is on disk before it is loaded with agent-specific flags.
+    Hermes pairs with the 30B (the installer only pulls the 8B by default), so
+    wiring Hermes must download it first. Loading is deliberately left to the
+    caller: the loader skips an already-loaded model, so loading here - without
+    the agent's ``--ctx-size`` - would pin the wrong context window.
+    """
     # Registry checkpoint syntax: owner/repo:variant (variant == the quant
     # name on HF GGUF repos). Confirmed on the RX 9070 XT test box: a bare
     # repo pull prompts for variant selection and fails non-interactively.
     pull = ["lemonade", "pull", f"{model.repo}:{model.quant}", "--source", "huggingface"]
     if model.id:
         pull += ["--alias", model.id]
-    # `lemonade load` resolves the registered name, not pull's alias.
-    # Lemonade names checkpoint pulls "{repo-basename}-{variant}"; the
-    # whitelist can pin it explicitly via ModelSpec.name.
-    load_name = model.name or f"{model.repo.split('/')[-1]}-{model.quant}"
-    steps: list[Step] = [
+    return [
         Step(
             f"Download {model.id} ({model.repo}, {model.quant}) from Hugging Face",
             pull,
         ),
+    ]
+
+
+def plan_install_model(gpu: GpuSpec, model: ModelSpec) -> list[Step]:
+    """Plan model download + load for a matched GPU/model pair."""
+    # `lemonade load` resolves the registered name, not pull's alias.
+    # Lemonade names checkpoint pulls "{repo-basename}-{variant}"; the
+    # whitelist can pin it explicitly via ModelSpec.name.
+    load_name = model.name or f"{model.repo.split('/')[-1]}-{model.quant}"
+    steps: list[Step] = plan_download_model(gpu, model)
+    steps.append(
         Step(
             f"Load the model into the running server (registered name: {load_name})",
             ["lemonade", "load", load_name],
         ),
+    )
+    steps.append(
         Step(
             "NOTE: exact checkpoint syntax (repo:quant) and per-model backend flags "
             "must be confirmed on the RX 9070 XT test machine; adjust here if the "
             "pull grabs the wrong quant",
         ),
+    )
+    steps.append(
         Step(
             "Verify with `oma-ai verify` (and optionally `oma-ai install --dry-run` "
             "output) before marking the milestone done",
         ),
-    ]
+    )
     return steps
 
 
