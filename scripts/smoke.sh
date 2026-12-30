@@ -73,8 +73,8 @@ pause() {
 }
 
 # Ask a yes/no-or-default question; returns 0 for yes (default yes), 1 for no.
-ask_yn() {  # ask_yn "question [Y/n] " -> sets reply
-  read -r -p "${B}${CYN}▶${R} $1" reply
+ask_yn() {  # ask_yn "question [y/N] " -> sets reply (empty = no / no input)
+  read -r -p "${B}${CYN}▶${R} $1" reply || reply=""
 }
 
 # A step failed AFTER the AI setup began, so the machine may be left with an
@@ -137,12 +137,14 @@ kernel_gate() {
   if [ "$reboot_pending" = "1" ]; then
     echo
     panel \
-      "Updates are pending. The safe order is:" \
-      "  1) update   - Super+Space > Update... > Omarchy   (or: omarchy update)" \
-      "  2) snapshot - Super+Space > snapshot              (or: omarchy-snapshot create)" \
-      "  3) reboot" \
-      "  4) re-run this script"
-    ask_yn "Deploy on top of the current kernel anyway? [y/N] "
+      "Updates are pending. The recommended order is:" \
+      "" \
+      "  1) update   Super+Space > Update... > Omarchy  (or: omarchy update)" \
+      "              (Omarchy snapshots automatically first, so a restore" \
+      "               point is created for you - no separate step needed)" \
+      "  2) reboot   a pending kernel update needs a reboot to take effect" \
+      "  3) re-run   run this script again once you are back up"
+    ask_yn "Continue the AI setup anyway, without updating first? (not recommended) [y/N] "
     case "$reply" in
       [yY]*) return 0 ;;
       *) return 1 ;;
@@ -154,7 +156,8 @@ kernel_gate() {
 
 if ! kernel_gate; then
   echo
-  err "Aborting before any work is done. Update the system first, reboot, then re-run."
+  warn "Setup stopped - nothing on your system was changed. This is intentional."
+  info "Finish the update + reboot first (steps above), then run this script again."
   pause
   exit 1
 fi

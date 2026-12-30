@@ -90,8 +90,14 @@ echo
 echo "Install complete — starting the guided AI setup."
 if [ -t 0 ]; then
   cd "$INSTALL_DIR" && exec bash scripts/smoke.sh
-elif exec 3</dev/tty 2>/dev/null; then
-  cd "$INSTALL_DIR" && exec bash scripts/smoke.sh <&3
+elif ( : </dev/tty ) 2>/dev/null; then
+  # `curl | bash` left stdin on the script pipe, but a real terminal exists:
+  # hand stdin over to it so smoke.sh's keyboard prompts work. The availability
+  # probe runs in a subshell with its own stderr silenced, so it neither prints
+  # an error nor redirects THIS shell's stderr - which matters, because the old
+  # form `exec 3</dev/tty 2>/dev/null` silently sent smoke.sh's prompts and
+  # error messages to /dev/null, where the user never saw them.
+  cd "$INSTALL_DIR" && exec bash scripts/smoke.sh </dev/tty
 else
   printf '\nStart the guided setup with:\n\n    cd %s && bash scripts/smoke.sh\n\n' "$INSTALL_DIR"
 fi
