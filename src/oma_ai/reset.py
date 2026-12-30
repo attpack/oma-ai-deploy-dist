@@ -268,7 +268,19 @@ def plan_stop_service() -> list[Step]:
     return [
         Step(
             "Stop + disable the Lemonade server service (lemond.service)",
-            ["sudo", "systemctl", "disable", "--now", "lemond.service"],
+            # lemond's shutdown unloads a multi-GB model and often exceeds
+            # systemd's stop timeout, so the stop can end in SIGKILL and leave a
+            # cosmetic "failed (Result: timeout)" state on the unit. Chain a
+            # reset-failed after the stop so the unit reads as plain inactive
+            # once a reset is done (`;` so the flag is cleared even when the stop
+            # itself reported the timeout). Verified on testpc.
+            [
+                "sudo",
+                "sh",
+                "-c",
+                "systemctl disable --now lemond.service; "
+                "systemctl reset-failed lemond.service",
+            ],
         )
     ]
 
