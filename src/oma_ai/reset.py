@@ -215,6 +215,11 @@ def parse_lemonade_downloaded(text: str) -> list[str]:
             continue
         if set(stripped) <= {"-"}:
             continue
+        # ``lemonade list --downloaded`` prints a status line instead of the
+        # table when nothing is downloaded ("No local models downloaded.");
+        # parsing it would yield a phantom model literally named "No".
+        if stripped.lower().startswith("no local models"):
+            continue
         name = stripped.split()[0]
         if name:
             names.append(name)
@@ -269,17 +274,20 @@ def plan_stop_service() -> list[Step]:
         Step(
             "Stop + disable the Lemonade server service (lemond.service)",
             # lemond's shutdown unloads a multi-GB model and often exceeds
-            # systemd's stop timeout, so the stop can end in SIGKILL and leave a
-            # cosmetic "failed (Result: timeout)" state on the unit. Chain a
-            # reset-failed after the stop so the unit reads as plain inactive
-            # once a reset is done (`;` so the flag is cleared even when the stop
-            # itself reported the timeout). Verified on testpc.
+            # systemd's stop timeout, ending in SIGKILL + a cosmetic "failed
+            # (Result: timeout)" state; reset-failed clears it. reset-failed is
+            # best-effort - it exits 1 when the unit is not loaded (clean stop),
+            # which is harmless. The step's exit code comes from a final
+            # is-active check (success iff lemond is no longer running), so
+            # neither the stop-timeout nor the reset-failed exit code can produce
+            # a false "step failed". Verified on testpc both ways.
             [
                 "sudo",
                 "sh",
                 "-c",
                 "systemctl disable --now lemond.service; "
-                "systemctl reset-failed lemond.service",
+                "systemctl reset-failed lemond.service >/dev/null 2>&1; "
+                "! systemctl is-active --quiet lemond.service",
             ],
         )
     ]
