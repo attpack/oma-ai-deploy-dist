@@ -141,9 +141,12 @@ def cmd_reset(args: argparse.Namespace) -> int:
     """Full-undo safety net: remove models, unwire agents, stop the server."""
     packages = args.package or None
     if args.purge and not packages:
-        # Sensible defaults for the two packages a deploy installs; users can
-        # override with explicit --package flags.
-        packages = ["lemonade-server", "pi-coding-agent"]
+        # Only lemonade-server is a package the deploy actually installs on
+        # Omarchy. pi-coding-agent ships with Omarchy itself (wire-agent skips
+        # it when already present), so it is never the deploy's to remove —
+        # dropping it would take out the OS's built-in agent. Users who want
+        # more gone can pass explicit --package flags.
+        packages = ["lemonade-server"]
     plan = build_reset_plan(remove_packages=args.purge, packages=packages)
     return run_reset(plan, assume_yes=args.yes, dry_run=args.dry_run)
 
@@ -239,7 +242,7 @@ def build_parser() -> argparse.ArgumentParser:
     reset.add_argument(
         "--purge",
         action="store_true",
-        help="also remove packages (lemonade-server, pi-coding-agent) with `omarchy pkg drop`",
+        help="also remove the packages the deploy installed (default: lemonade-server) with `omarchy pkg drop`",
     )
     reset.add_argument(
         "--package",
