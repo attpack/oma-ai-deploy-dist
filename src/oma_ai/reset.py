@@ -323,6 +323,17 @@ def build_reset_plan(
     recipes = list(state.get("recipes") or [])
     if not models and has_lemonade():
         models = downloaded_lemonade_models()
+    elif models and has_lemonade():
+        # The recorded list can name models the deploy never actually pulled
+        # (wire-agent records both the Pi and the Hermes model so reset can undo
+        # either). Only remove what is really on disk: a recorded-but-absent
+        # model would otherwise surface as an alarming "step failed" even though
+        # the reset succeeded. If detection is unavailable (empty list), keep the
+        # recorded list untouched rather than risk leaving models behind.
+        downloaded = downloaded_lemonade_models()
+        if downloaded:
+            present = set(downloaded)
+            models = [m for m in models if m in present]
     if not recipes and omarchy_models_available():
         recipes = omarchy_recipes()
     return ResetPlan(
