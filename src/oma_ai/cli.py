@@ -26,6 +26,11 @@ from .omarchy_models import (
     omarchy_models_available,
     plan_use_recipe,
 )
+from .reset import (
+    build_reset_plan,
+    record_deployment,
+    run_reset,
+)
 from .whitelist import load_whitelist, match_gpu
 
 
@@ -132,6 +137,39 @@ def cmd_omarchy_model(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reset(args: argparse.Namespace) -> int:
+    """Full-undo safety net: remove models, unwire agents, stop the server."""
+    packages = args.package or None
+    if args.purge and not packages:
+        # Sensible defaults for the two packages a deploy installs; users can
+        # override with explicit --package flags.
+        packages = ["lemonade-server", "pi-coding-agent"]
+    plan = build_reset_plan(remove_packages=args.purge, packages=packages)
+    return run_reset(plan, assume_yes=args.yes, dry_run=args.dry_run)
+
+
+def cmd_deploy_record(args: argparse.Namespace) -> int:
+    """Record what a deploy installed + back up agent configs (for reset).
+
+    Called by scripts/wire-agent.sh *before* it touches any config, so reset
+    always has a clean pre-deploy snapshot to restore.
+    """
+    agents = [a for a in (args.agents or "").split(",") if a and a != "skip"]
+    state = record_deployment(
+        args.backend,
+        models=args.model or [],
+        recipes=args.recipe or [],
+        agents=agents,
+    )
+    backed = [n for n, info in state["config_backups"].items() if info["existed"]]
+    print(f"recorded deploy state (backend={args.backend})")
+    print(f"  models:  {', '.join(state['models']) or '-'}")
+    print(f"  recipes: {', '.join(state['recipes']) or '-'}")
+    print(f"  agents:  {', '.join(state['agents']) or '-'}")
+    print(f"  backed up agent configs: {', '.join(backed) or '(none existed yet)'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="oma-ai",
@@ -188,6 +226,45 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes", action="store_true", help="with --use: skip confirmations"
     )
     omarchy_model.set_defaults(handler=cmd_omarchy_model)
+
+    reset = subparsers.add_parser(
+        "reset",
+        help=(
+            "Full-undo safety net: remove the models, restore the agent "
+            "configs, and stop the server (cleans up a broken/messy AI install)"
+        ),
+    )
+    reset.add_argument("--dry-run", action="store_true", help="Print the plan only")
+    reset.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation")
+    reset.add_argument(
+        "--purge",
+        action="store_true",
+        help="also remove packages (lemonade-server, pi-coding-agent) with `omarchy pkg drop`",
+    )
+    reset.add_argument(
+        "--package",
+        action="append",
+        help="package to remove with --purge (repeatable; overrides the defaults)",
+    )
+    reset.set_defaults(handler=cmd_reset)
+
+    deploy_record = subparsers.add_parser(
+        "deploy-record",
+        help="record what a deploy installed + back up agent configs (used by the deploy scripts)",
+    )
+    deploy_record.add_argument(
+        "--backend", required=True, choices=["lemonade", "omarchy"], help="which backend was deployed"
+    )
+    deploy_record.add_argument(
+        "--model", action="append", help="Lemonade model name to record (repeatable)"
+    )
+    deploy_record.add_argument(
+        "--recipe", action="append", help="omarchy-models recipe to record (repeatable)"
+    )
+    deploy_record.add_argument(
+        "--agents", default="", help="comma-separated agents wired (pi,hermes)"
+    )
+    deploy_record.set_defaults(handler=cmd_deploy_record)
 
     return parser
 

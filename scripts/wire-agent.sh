@@ -264,29 +264,45 @@ if [ -z "$AGENT" ]; then
   esac
 fi
 
+# ---- record deploy state + back up agent configs (the `oma-ai reset` safety net) ----
+# Runs BEFORE any config is touched, so reset can always restore the pre-deploy
+# state. Best-effort: if this fails, reset just falls back to detection, so warn
+# rather than abort the deploy.
+RECORD_ARGS=(deploy-record --backend "$BACKEND")
+if [ "$BACKEND" = "omarchy" ]; then
+  RECORD_ARGS+=(--recipe "$OMARCHY_MODEL_ID")
+else
+  RECORD_ARGS+=(--model "$MODEL_PI" --model "$MODEL_HERMES")
+fi
+if [ -n "$AGENT" ] && [ "$AGENT" != "skip" ]; then
+  RECORD_ARGS+=(--agents "$AGENT")
+fi
+"${OMA[@]}" "${RECORD_ARGS[@]}" || log "WARNING: could not record deploy state - 'oma-ai reset' will rely on detection"
+
+WIRING_RC=0
 case "$AGENT" in
   skip)
     log "skipped — nothing to do"
     ;;
   pi)
-    install_pi && smoke_pi && set_default_agent pi
+    install_pi && smoke_pi && set_default_agent pi || WIRING_RC=$?
     ;;
   hermes)
-    install_hermes && smoke_hermes && set_default_agent hermes
+    install_hermes && smoke_hermes && set_default_agent hermes || WIRING_RC=$?
     ;;
   both)
-    install_pi || exit 1
-    install_hermes || exit 1
-    smoke_pi || exit 1
-    smoke_hermes || exit 1
-    if [ "$ASSUME_YES" = "1" ]; then
-      set_default_agent hermes
+    if install_pi && install_hermes && smoke_pi && smoke_hermes; then
+      if [ "$ASSUME_YES" = "1" ]; then
+        set_default_agent hermes
+      else
+        read -r -p "Which agent should be the Omarchy default? [pi/hermes] " d
+        case "$d" in
+          pi) set_default_agent pi ;;
+          *)  set_default_agent hermes ;;
+        esac
+      fi
     else
-      read -r -p "Which agent should be the Omarchy default? [pi/hermes] " d
-      case "$d" in
-        pi) set_default_agent pi ;;
-        *)  set_default_agent hermes ;;
-      esac
+      WIRING_RC=1
     fi
     ;;
   *)
@@ -294,5 +310,12 @@ case "$AGENT" in
     exit 2
     ;;
 esac
+
+if [ "$WIRING_RC" != "0" ]; then
+  log "wire-agent FAILED — the agent may be left pointing at an unreachable model"
+  log "Clean it up with the safety net:   oma-ai reset"
+  log "(removes the models, restores the agent configs, stops the server)"
+  exit "$WIRING_RC"
+fi
 
 log "wire-agent complete — launch via the Omarchy menu (Super+Space) or the agent command"

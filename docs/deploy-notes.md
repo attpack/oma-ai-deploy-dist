@@ -24,6 +24,33 @@ changing `scripts/`. The operational version of this document lives as the
 3. Omarchy blocks raw `sudo pacman -Syu` (pre-transaction hook aborts) — use
    `omarchy update`, `omarchy pkg add`, `omarchy pkg aur add`.
 
+## Safety net — undoing a broken AI install
+
+A beginner's worst outcome is a half-built AI they can't reach and can't remove.
+An `omarchy-snapshot` rollback does NOT fix this: snapshots cover the root btrfs
+subvolume (OS / packages / configs), but downloaded model files live outside it
+and the agent wiring survives — so the OS rolls back while the mess stays (an
+"AI setup the agent can never reach", e.g. a model that OOMs on a 16 GB card).
+
+**`oma-ai reset` is the full-undo for the AI layer.** It removes the models
+(`omarchy-models remove` / `lemonade delete` + `unload`), restores the agent
+configs from pre-wiring backups (Pi models/settings, Hermes config, Omarchy
+default-agent), stops `lemond.service`, and with `--purge` also removes packages
+(`omarchy pkg drop`). `oma-ai reset --dry-run` previews it; `--yes` skips the
+confirmation.
+
+- `wire-agent.sh` runs `oma-ai deploy-record` BEFORE touching any config: it
+  backs those configs up and records what was deployed into
+  `$XDG_STATE_HOME/oma-ai-deploy/state.json`. Reset prefers that state and falls
+  back to live detection (`lemonade list --downloaded` / `omarchy-models status`),
+  so it still works after a lost state file or a manual install.
+- The deploy is fail-safe: the agent is wired only after the model passes a real
+  inference gate (a valid completion, not just a reachable server), so an OOM'd
+  or unreachable model never becomes a broken agent config. Every failure path
+  points at `oma-ai reset`.
+- Snapshots remain the backstop for OS-level changes (Super+Space → "snapshot").
+  The two tools cover different layers — use both.
+
 ## Server deploy
 
 - Install: `omarchy pkg aur add lemonade-server` (may resolve from the extra

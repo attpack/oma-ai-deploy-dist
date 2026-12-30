@@ -77,6 +77,24 @@ ask_yn() {  # ask_yn "question [Y/n] " -> sets reply
   read -r -p "${B}${CYN}▶${R} $1" reply
 }
 
+# A step failed AFTER the AI setup began, so the machine may be left with an
+# incomplete or unreachable model / a dangling agent config. Point at the
+# safety net instead of a bare exit code - `oma-ai reset` removes it cleanly.
+fail_reset() {  # fail_reset "what went wrong"
+  err "$1"
+  echo
+  panel \
+    "The AI setup may be incomplete, or the model may not be reachable." \
+    "Clean it up with the safety net before troubleshooting:" \
+    "" \
+    "    oma-ai reset" \
+    "" \
+    "Removes the model(s), restores the agent configs, and stops the server." \
+    "Add --purge to also remove the installed packages."
+  pause
+  exit 1
+}
+
 title
 
 # ---- Pre-flight: update / kernel check (FIRST, before anything else) ----
@@ -198,8 +216,13 @@ fi
 echo
 panel \
   "The remaining steps install software and download a model." \
-  "A snapshot is a full restore point: if anything goes wrong you can roll the" \
-  "whole system back to this moment. Recommended - but up to you."
+  "" \
+  "Two safety nets, for two different things:" \
+  "  - omarchy-snapshot: rolls back the SYSTEM (packages + configs)." \
+  "  - oma-ai reset:     undoes the AI setup (model + agent wiring)." \
+  "" \
+  "Model files live OUTSIDE a snapshot, so 'oma-ai reset' is what fully" \
+  "undoes the deploy. A snapshot is still recommended for the OS changes."
 if command -v omarchy-snapshot >/dev/null 2>&1; then
   ask_yn "Create an omarchy-snapshot restore point now? [Y/n] "
   case "$reply" in
@@ -234,10 +257,10 @@ if [ "$BACKEND" = "lemonade" ]; then
 
   step "6/8" "deploy whitelisted model"
   proc "this downloads the model - it may take a few minutes..."
-  "${OMA[@]}" install --yes || exit 1
+  "${OMA[@]}" install --yes || fail_reset "The model deploy (download/load) failed."
 
   step "7/8" "verify + quick inference"
-  "${OMA[@]}" verify || exit 1
+  "${OMA[@]}" verify || fail_reset "The Lemonade server did not pass its health check."
   # lemonade status --json lists LOADED models; /api/v1/models also lists
   # downloaded ones, so it picks the wrong model when several are registered.
   MODEL=$(lemonade status --json | python3 -c 'import json,sys
@@ -245,16 +268,28 @@ d = json.load(sys.stdin)
 loaded = [m.get("model_name", "") for m in d.get("models", []) if m.get("status") == "ready"]
 print(loaded[0] if loaded else "")')
   if [ -z "$MODEL" ]; then
-    err "no model loaded - cannot run the inference test"
-    exit 1
+    fail_reset "No model is loaded - the inference test cannot run."
   fi
   info "inference test against: $MODEL"
   proc "sending a test prompt..."
   # enable_thinking=false: Qwen3 thinking mode otherwise eats the token budget.
-  curl -s http://127.0.0.1:13305/api/v1/chat/completions \
+  # This is a real gate, not just a display: the agent is wired only if the
+  # model actually returns a completion. This is what catches an OOM'd or
+  # otherwise unreachable model BEFORE it becomes a broken agent config.
+  RESP=$(curl -s http://127.0.0.1:13305/api/v1/chat/completions \
     -H 'Content-Type: application/json' \
-    -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512,\"chat_template_kwargs\":{\"enable_thinking\":false}}"
-  echo
+    -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512,\"chat_template_kwargs\":{\"enable_thinking\":false}}")
+  echo "$RESP"
+  if ! printf '%s' "$RESP" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+    text = (d["choices"][0]["message"].get("content") or "").strip()
+    sys.exit(0 if text else 1)
+except Exception:
+    sys.exit(1)'; then
+    fail_reset "The model did not return a valid inference response (it may have run out of memory)."
+  fi
+  ok "Inference test passed - the model is reachable and responding."
 
   step "8/8" "agent wiring (interactive; re-runnable standalone)"
   bash "$(dirname "$0")/wire-agent.sh" --backend lemonade || warn "(agent wiring skipped or failed - the deploy above is already verified)"
@@ -287,7 +322,9 @@ else
     panel \
       "The reliable path on this GPU is the oma-ai default backend: Lemonade" \
       "Server + curated Qwen3 models with an explicit VRAM fit (backend 1)." \
-      "Re-run this script and choose backend 1."
+      "Re-run this script and choose backend 1." \
+      "" \
+      "If a partial model was left behind, 'oma-ai reset' removes it cleanly."
     pause
     exit "$OMARCHY_DEPLOY_RC"
   fi
@@ -309,10 +346,23 @@ print(d["endpoint"])
 ')
   info "inference test against: $OMARCHY_MODEL ($OMARCHY_EP)"
   proc "sending a test prompt..."
-  curl -s "$OMARCHY_EP/chat/completions" \
+  # Real gate (see the Lemonade path): wire the agent only if the model
+  # actually returns a completion, so an OOM'd model never becomes a
+  # broken agent config.
+  RESP=$(curl -s "$OMARCHY_EP/chat/completions" \
     -H 'Content-Type: application/json' \
-    -d "{\"model\":\"$OMARCHY_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512}"
-  echo
+    -d "{\"model\":\"$OMARCHY_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":512}")
+  echo "$RESP"
+  if ! printf '%s' "$RESP" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+    text = (d["choices"][0]["message"].get("content") or "").strip()
+    sys.exit(0 if text else 1)
+except Exception:
+    sys.exit(1)'; then
+    fail_reset "The omarchy model did not return a valid inference response (it may have run out of memory)."
+  fi
+  ok "Inference test passed - the model is reachable and responding."
 
   step "5/5" "agent wiring (interactive; re-runnable standalone)"
   bash "$(dirname "$0")/wire-agent.sh" --backend omarchy || warn "(agent wiring skipped or failed - the deploy above is already verified)"
@@ -323,6 +373,9 @@ title
 panel \
   "Deploy complete - the local model is running and verified." \
   "" \
-  "If anything looks wrong, roll back via Super+Space > snapshot." \
+  "Safety nets if anything looks wrong later:" \
+  "  - oma-ai reset            undo the AI setup (model + agent configs)" \
+  "  - Super+Space > snapshot  roll back the whole system" \
+  "" \
   "Paste the full output back to the orchestrator."
 pause
