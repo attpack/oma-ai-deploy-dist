@@ -51,6 +51,24 @@ confirmation.
 - Snapshots remain the backstop for OS-level changes (Super+Space → "snapshot").
   The two tools cover different layers — use both.
 
+## Agent launch mode — Omarchy auto-approves (`--yolo`)
+
+Omarchy's agent launcher (`/usr/bin/omarchy-agent`, opened via Super+Space or the
+`omarchy-agent` menu entry) starts **every** coding agent with its auto-approve
+flag: `hermes --yolo`, `crush --yolo`, `cursor-agent --yolo --trust`, `kimi --yolo`,
+`qwen --yolo` (verified 2026-12-31 on omarchy 4.6.x). For Hermes that is the red
+`⚠ YOLO mode — all approval prompts bypassed` banner: the agent runs shell and file
+commands with **no confirmation**.
+
+- This is Omarchy's deliberate "auto-approving modes" design for a local,
+  single-user box. `oma-ai-deploy` does not set it, and it is not in Hermes's saved
+  config — `hermes config`'s `approvals.mode` stays `smart`; `--yolo` is a per-launch
+  override that `omarchy-agent` passes on the command line.
+- To run an agent WITH approval prompts, launch it plainly in a terminal (`hermes`,
+  `pi`, ...) instead of through the Omarchy agent menu.
+- `oma-ai reset` does not change this: it is a property of how Omarchy starts the
+  agent, not of the model wiring.
+
 ## Server deploy
 
 - Install: `omarchy pkg aur add lemonade-server` (may resolve from the extra

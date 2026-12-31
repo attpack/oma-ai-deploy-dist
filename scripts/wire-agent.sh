@@ -10,6 +10,8 @@
 #   bash scripts/wire-agent.sh --agent pi|hermes|both|skip
 #   bash scripts/wire-agent.sh --backend lemonade|omarchy
 #   bash scripts/wire-agent.sh --agent both --yes       # non-interactive
+#   bash scripts/wire-agent.sh --select-only              # print the menu, echo
+#       the choice on stdout, exit (smoke.sh asks BEFORE any model pull)
 #
 # Backends:
 #   lemonade (default) — Lemonade Server + curated Qwen3 models. It holds ONE
@@ -190,14 +192,16 @@ set_default_agent() {
 # ---- argument selection ----
 AGENT=""
 ASSUME_YES=0
+SELECT_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent)  AGENT="${2:-}"; shift 2 ;;
     --agent=*) AGENT="${1#*=}"; shift ;;
     --backend) BACKEND="${2:-}"; shift 2 ;;
     --backend=*) BACKEND="${1#*=}"; shift ;;
+    --select-only) SELECT_ONLY=1; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -238,7 +242,11 @@ elif [ "$BACKEND" != "lemonade" ]; then
 fi
 
 # ---- agent selection ----
+# Menu text goes to STDERR so --select-only can capture just the choice on
+# stdout: smoke.sh asks the agent BEFORE any model is pulled (the answer
+# decides which models the deploy downloads), then wires with --agent later.
 if [ -z "$AGENT" ]; then
+  {
   echo "Select the agent to wire up (reversible — re-run this script any time to switch)."
   echo
   if [ "$BACKEND" = "omarchy" ]; then
@@ -262,6 +270,7 @@ if [ -z "$AGENT" ]; then
   fi
   echo
   echo "You can change the default agent or model later — nothing here is permanent."
+  } >&2
   read -r -p "choice [1-4] " c
   case "$c" in
     1) AGENT=pi ;;
@@ -270,6 +279,14 @@ if [ -z "$AGENT" ]; then
     4) AGENT=skip ;;
     *) echo "invalid choice" >&2; exit 2 ;;
   esac
+fi
+
+# --select-only: print the chosen agent on stdout and exit. smoke.sh captures
+# it and does the wiring itself after the model steps; nothing is installed or
+# recorded here.
+if [ "$SELECT_ONLY" = "1" ]; then
+  echo "$AGENT"
+  exit 0
 fi
 
 # ---- record deploy state + back up agent configs (the `oma-ai reset` safety net) ----

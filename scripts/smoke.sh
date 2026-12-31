@@ -262,6 +262,30 @@ case "$BACKEND" in
 esac
 echo
 
+# ---- Agent choice (Lemonade backend) — asked BEFORE any model is pulled ----
+# The agent decides which model(s) we download: Pi -> the Qwen3-8B, Hermes ->
+# the Qwen3-30B-A3B (it needs >=64K ctx). Asking now means a Hermes-only deploy
+# never pulls the 8B it would not use. wire-agent.sh --select-only shows its menu
+# on stderr and echoes just the choice on stdout (nothing is installed here). The
+# omarchy backend shares one recipe model across both agents, so it asks at the
+# end instead. Set OMA_AI_AGENT=pi|hermes|both|skip to skip this prompt.
+AGENT=""
+if [ "$BACKEND" = "lemonade" ]; then
+  step "choose" "coding agent"
+  if [ -n "${OMA_AI_AGENT:-}" ]; then
+    AGENT="$OMA_AI_AGENT"
+  elif AGENT="$(bash "$(dirname "$0")/wire-agent.sh" --select-only --backend lemonade)"; then
+    :
+  else
+    AGENT=""
+  fi
+  case "$AGENT" in
+    pi|hermes|both|skip) ok "selected agent: $AGENT" ;;
+    "") info "no agent selected - deploying the default model only (add one later: bash scripts/wire-agent.sh)" ;;
+    *) err "invalid agent: '$AGENT' (expected pi|hermes|both|skip)"; exit 2 ;;
+  esac
+fi
+
 # Step totals differ per backend (the kernel check is now a pre-flight, not a step).
 if [ "$BACKEND" = "lemonade" ]; then
   step "1/8" "detect (read-only)"
@@ -326,15 +350,35 @@ else
 fi
 
 if [ "$BACKEND" = "lemonade" ]; then
+  # Hermes model pairing — mirrors scripts/wire-agent.sh (whitelist.json is the
+  # source of truth for the id / registered name). Hermes requires >=64K ctx.
+  MODEL_HERMES_ID="qwen3-30b-a3b-q4-km"
+  MODEL_HERMES="Qwen3-30B-A3B-Instruct-2507-GGUF-Q4_K_M"
+  HERMES_CTX=65536
+
   step "4/8" "install Lemonade Server"
   "${OMA[@]}" install-server --yes || exit 1
 
   step "5/8" "model plan, dry run"
-  "${OMA[@]}" install --dry-run || exit 1
+  if [ "$AGENT" = "hermes" ]; then
+    "${OMA[@]}" install --model "$MODEL_HERMES_ID" --dry-run || exit 1
+  else
+    "${OMA[@]}" install --dry-run || exit 1
+  fi
 
-  step "6/8" "deploy whitelisted model"
+  step "6/8" "deploy the model for the chosen agent"
   proc "this downloads the model - it may take a few minutes..."
-  "${OMA[@]}" install --yes || fail_reset "The model deploy (download/load) failed."
+  if [ "$AGENT" = "hermes" ]; then
+    # Hermes-only: pull the 30B (NOT the 8B default) and load it at Hermes's
+    # minimum context, so this verify gate - and Hermes itself - use the right
+    # window. wire-agent.sh reuses the model already loaded here.
+    "${OMA[@]}" ensure-model --model "$MODEL_HERMES_ID" || fail_reset "The Hermes model download failed."
+    lemonade load "$MODEL_HERMES" --ctx-size "$HERMES_CTX" --save-options || fail_reset "The Hermes model failed to load at ${HERMES_CTX} context."
+  else
+    # Pi / skip / both (and no agent): the whitelist default 8B. For 'both',
+    # wire-agent.sh pulls + loads Hermes's 30B at its 64K ctx during its smoke.
+    "${OMA[@]}" install --yes || fail_reset "The model deploy (download/load) failed."
+  fi
 
   step "7/8" "verify + quick inference"
   "${OMA[@]}" verify || fail_reset "The Lemonade server did not pass its health check."
@@ -369,7 +413,11 @@ except Exception:
   ok "Inference test passed - the model is reachable and responding."
 
   step "8/8" "agent wiring (interactive; re-runnable standalone)"
-  bash "$(dirname "$0")/wire-agent.sh" --backend lemonade || warn "(agent wiring skipped or failed - the deploy above is already verified)"
+  if [ -n "$AGENT" ] && [ "$AGENT" != "skip" ]; then
+    bash "$(dirname "$0")/wire-agent.sh" --backend lemonade --agent "$AGENT" || warn "(agent wiring skipped or failed - the deploy above is already verified)"
+  else
+    info "no agent to wire - this deploy is model-only. Add one later: bash scripts/wire-agent.sh"
+  fi
 else
   step "3/5" "deploy omarchy-models recipe model"
   # Capture the output so the failure can be explained: `omarchy-models use best
