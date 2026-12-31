@@ -33,6 +33,10 @@ class ModelSpec:
     min_ram_bytes: int = 0
     default: bool = False
     notes: str = ""
+    # Memory-fit guard (Phase 3e): architecture for KV-cache estimation. 0 = unknown.
+    n_layers: int = 0
+    n_kv_heads: int = 0
+    head_dim: int = 0
 
 
 @dataclass
@@ -126,7 +130,13 @@ def validate_whitelist(data: object) -> list[str]:
             mfile = model.get("file")
             if mfile is not None and (not isinstance(mfile, str) or not mfile.endswith(".gguf")):
                 errors.append(f"{mw}.file must be a '.gguf' filename or null")
-            for key in ("min_vram_bytes", "min_ram_bytes"):
+            for key in (
+                "min_vram_bytes",
+                "min_ram_bytes",
+                "n_layers",
+                "n_kv_heads",
+                "head_dim",
+            ):
                 value = model.get(key, 0)
                 if not isinstance(value, int) or value < 0:
                     errors.append(f"{mw}.{key} must be a non-negative integer")
@@ -153,6 +163,9 @@ def _to_whitelist(data: dict) -> Whitelist:
                 min_ram_bytes=m.get("min_ram_bytes", 0),
                 default=m.get("default", False),
                 notes=m.get("notes", ""),
+                n_layers=m.get("n_layers", 0),
+                n_kv_heads=m.get("n_kv_heads", 0),
+                head_dim=m.get("head_dim", 0),
             )
             for m in gpu["models"]
         ]

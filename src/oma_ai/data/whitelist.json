@@ -17,6 +17,9 @@
           "file": "Qwen3-8B-Q4_K_M.gguf",
           "min_vram_bytes": 6442450944,
           "min_ram_bytes": 8589934592,
+          "n_layers": 36,
+          "n_kv_heads": 8,
+          "head_dim": 128,
           "default": true,
           "notes": "Safe default: ~5.3 GB, fits entirely in 16 GB VRAM with context headroom."
         },
