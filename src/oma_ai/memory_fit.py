@@ -100,7 +100,7 @@ def safe_ctx_for(
     return usable // kv_bytes_per_token // granularity * granularity
 
 
-def _compute_gpu(report: SystemReport):
+def select_compute_gpu(report: SystemReport):
     """Pick the compute GPU: the one reporting the most VRAM (the discrete card).
 
     On a hybrid box this skips the iGPU (tiny GTT-reserved VRAM) and lands on the
@@ -139,7 +139,7 @@ def check_fit(
     )
     footprint = model.min_vram_bytes
 
-    gpu = _compute_gpu(report)
+    gpu = select_compute_gpu(report)
     if gpu is None or gpu.vram_bytes is None:
         return MemoryFit(
             fits=False,

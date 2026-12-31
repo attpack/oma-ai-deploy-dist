@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from . import __version__
 from .detect import detect_system
+from .gguf import GGUFError, read_gguf_info
 from .lemonade import (
     DEFAULT_SERVER_URL,
     SNAPSHOT_HINT,
@@ -24,6 +26,7 @@ from .lemonade import (
     run_plan,
     verify_server,
 )
+from .memory_fit import KV_DTYPE_BYTES, check_fit, select_compute_gpu
 from .omarchy_models import (
     active_model,
     omarchy_models_available,
@@ -38,7 +41,7 @@ from .reset import (
     run_reset,
 )
 from .skills import bundled_skills, install_skills, remove_skills, skill_status
-from .whitelist import load_whitelist, match_gpu
+from .whitelist import ModelSpec, load_whitelist, match_gpu
 
 
 def cmd_detect(args: argparse.Namespace) -> int:
@@ -304,6 +307,95 @@ def cmd_skills(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_model_spec(model_arg: str):
+    """Resolve ``--model`` to a ModelSpec: a whitelisted id, or a GGUF file path.
+
+    For a GGUF file the VRAM footprint is the file size (weights on disk) and the
+    architecture dimensions come from the header; for a whitelisted id the spec
+    (including its curated ``min_vram_bytes`` footprint) comes from the whitelist.
+    """
+    whitelist = load_whitelist()
+    for gpu in whitelist.gpus:
+        for model in gpu.models:
+            if model.id == model_arg:
+                return model, f"whitelist:{model.id}"
+    if os.path.exists(model_arg):
+        info = read_gguf_info(model_arg)
+        spec = ModelSpec(
+            id=info.architecture,
+            repo="",
+            quant="",
+            name=info.name or info.architecture,
+            min_vram_bytes=info.file_size_bytes,
+            n_layers=info.n_layers,
+            n_kv_heads=info.n_kv_heads,
+            head_dim=info.head_dim,
+        )
+        return spec, f"gguf:{model_arg}"
+    raise ValueError(
+        f"unknown model {model_arg!r} — not a whitelisted id and not an existing .gguf file"
+    )
+
+
+def _print_memory_report(spec, source, fit, gpu, args, ram_bytes) -> None:
+    def gib(b: int) -> str:
+        return f"{b / 1024**3:.1f}"
+
+    print(f"Memory fit: {spec.name}  ({source})")
+    print(f"  Requested ctx   : {args.ctx}")
+    print(
+        f"  KV dtype        : {args.kv_dtype}"
+        f" ({KV_DTYPE_BYTES.get(args.kv_dtype, 2)} bytes/element)"
+    )
+    print(f"  Model footprint : {gib(fit.model_footprint_bytes)} GiB")
+    if fit.kv_bytes_per_token:
+        print(
+            f"  KV cache       : {fit.kv_bytes_per_token / 1024**2:.2f} MiB/token"
+            f"  ({spec.n_layers} layers · {spec.n_kv_heads} kv heads · {spec.head_dim} head_dim)"
+        )
+    if gpu is not None:
+        print(
+            f"  GPU            : {gpu.name} — {gib(gpu.vram_bytes)} GiB VRAM"
+            f" ({gib(fit.vram_available_bytes)} GiB usable after headroom)"
+        )
+    print(f"  System RAM      : {gib(ram_bytes)} GiB")
+    print(f"  Safe ctx        : {fit.safe_ctx}")
+    if fit.fits:
+        print(f"  ✓ ctx {args.ctx} fits — safe up to {fit.safe_ctx} on this machine")
+    else:
+        print(f"  ✗ ctx {args.ctx} is UNSAFE — it exceeds the safe ctx {fit.safe_ctx}:")
+        for reason in fit.reasons:
+            print(f"      - {reason}")
+        if fit.safe_ctx:
+            print(f"    Suggested: --ctx {fit.safe_ctx}")
+
+
+def cmd_check_memory(args: argparse.Namespace) -> int:
+    """Diagnostic: does this model + context window fit this machine's memory?"""
+    try:
+        spec, source = _resolve_model_spec(args.model)
+    except (ValueError, GGUFError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    report = detect_system()
+    fit = check_fit(report, spec, args.ctx, kv_dtype=args.kv_dtype)
+    gpu = select_compute_gpu(report)
+
+    if args.json:
+        out = fit.to_dict()
+        out["model"] = {"id": spec.id, "name": spec.name, "source": source}
+        out["kv_dtype"] = args.kv_dtype
+        out["ram_bytes"] = report.ram_bytes
+        if gpu is not None:
+            out["gpu"] = {"name": gpu.name, "vram_bytes": gpu.vram_bytes}
+        print(json.dumps(out, indent=2))
+    else:
+        _print_memory_report(spec, source, fit, gpu, args, report.ram_bytes)
+
+    return 0 if fit.fits else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="oma-ai",
@@ -436,6 +528,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     skills.add_argument("--json", action="store_true", help="JSON output (status)")
     skills.set_defaults(handler=cmd_skills)
+
+    check_memory = subparsers.add_parser(
+        "check-memory",
+        help="Check whether a model + context window fits this machine's memory (OOM-risk diagnostic)",
+    )
+    check_memory.add_argument(
+        "--model", required=True, help="whitelisted model id, or a path to a .gguf file"
+    )
+    check_memory.add_argument("--ctx", required=True, type=int, help="context window to check")
+    check_memory.add_argument(
+        "--kv-dtype",
+        default="fp16",
+        choices=sorted(KV_DTYPE_BYTES),
+        help="KV cache dtype (default: fp16 — the conservative choice)",
+    )
+    check_memory.add_argument("--json", action="store_true", help="machine-readable output")
+    check_memory.set_defaults(handler=cmd_check_memory)
 
     return parser
 
