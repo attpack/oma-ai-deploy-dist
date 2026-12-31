@@ -103,7 +103,14 @@ def cmd_install(args: argparse.Namespace) -> int:
             print(f"error: unknown model '{args.model}' (available: {available})", file=sys.stderr)
             return 2
         model = found
-    steps = plan_install_model(match.gpu, model)
+    steps = plan_install_model(
+        match.gpu,
+        model,
+        report=report,
+        ctx=args.ctx_size,
+        kv_dtype=args.kv_dtype,
+        force_ctx=args.force_ctx,
+    )
     return _emit_plan(steps, dry_run=args.dry_run, assume_yes=args.yes)
 
 
@@ -418,6 +425,24 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--dry-run", action="store_true", help="Print the plan only")
     install.add_argument("--yes", action="store_true", help="Skip confirmations")
     install.add_argument("--model", help="Pick a non-default whitelisted model by id")
+    install.add_argument(
+        "--ctx-size",
+        type=int,
+        help="Requested context window. The memory-fit guard caps it if unsafe "
+        "(pass --force-ctx to override). Omit to let Lemonade choose.",
+    )
+    install.add_argument(
+        "--kv-dtype",
+        default="fp16",
+        choices=sorted(KV_DTYPE_BYTES),
+        help="KV cache dtype for the fit check (fp16 is the conservative default)",
+    )
+    install.add_argument(
+        "--force-ctx",
+        action="store_true",
+        help="Override the memory-fit guard: load the requested ctx even if unsafe "
+        "(warns — may spill to RAM / OOM)",
+    )
     install.set_defaults(handler=cmd_install)
 
     ensure_model = subparsers.add_parser(

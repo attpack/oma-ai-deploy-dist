@@ -14,6 +14,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .detect import SystemReport
+from .memory_fit import apply_ctx_guard
 from .whitelist import GpuSpec, ModelSpec
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:13305"
@@ -126,17 +128,49 @@ def plan_download_model(gpu: GpuSpec, model: ModelSpec) -> list[Step]:
     ]
 
 
-def plan_install_model(gpu: GpuSpec, model: ModelSpec) -> list[Step]:
-    """Plan model download + load for a matched GPU/model pair."""
+def plan_install_model(
+    gpu: GpuSpec,
+    model: ModelSpec,
+    report: SystemReport | None = None,
+    ctx: int | None = None,
+    kv_dtype: str = "fp16",
+    force_ctx: bool = False,
+) -> list[Step]:
+    """Plan model download + load for a matched GPU/model pair.
+
+    When ``report`` and ``ctx`` are both given, the memory-fit guard (Task 17)
+    caps an unsafe context window before the load step and records
+    what/why/how-to-override as NOTE steps. ``force_ctx`` honours an unsafe ctx
+    with a warning instead of capping it. With no ``ctx`` the load step is
+    unchanged (Lemonade's own default applies).
+    """
     # `lemonade load` resolves the registered name, not pull's alias.
     # Lemonade names checkpoint pulls "{repo-basename}-{variant}"; the
     # whitelist can pin it explicitly via ModelSpec.name.
     load_name = model.name or f"{model.repo.split('/')[-1]}-{model.quant}"
     steps: list[Step] = plan_download_model(gpu, model)
+
+    load_cmd = ["lemonade", "load", load_name]
+    if report is not None and ctx is not None:
+        effective, notes = apply_ctx_guard(
+            report, model, ctx, kv_dtype=kv_dtype, override=force_ctx
+        )
+        for note in notes:
+            steps.append(Step(note))
+        if effective <= 0:
+            steps.append(
+                Step(
+                    "Memory-fit guard: this model does not fit the machine's usable "
+                    "VRAM, so the load step is skipped",
+                )
+            )
+            return steps
+        load_cmd += ["--ctx-size", str(effective)]
+
     steps.append(
         Step(
             f"Load the model into the running server (registered name: {load_name})",
-            ["lemonade", "load", load_name],
+            load_cmd,
         ),
     )
     steps.append(

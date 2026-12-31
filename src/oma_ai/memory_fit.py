@@ -214,3 +214,57 @@ def check_fit(
         kv_bytes_per_token=kv_per_token,
         reasons=reasons,
     )
+
+
+def apply_ctx_guard(
+    report: SystemReport,
+    model: ModelSpec,
+    requested_ctx: int,
+    kv_dtype: str = "fp16",
+    override: bool = False,
+) -> tuple[int, list[str]]:
+    """Apply the memory-fit guard to a ctx for the install path.
+
+    This is the "auto-cap + inform" behaviour from the memory-fit spec: the
+    install path should never hand ``lemonade load`` a context window the
+    machine cannot hold — that is exactly how the finding-#5 OOM happened.
+
+    Returns ``(effective_ctx, notes)``:
+
+    - **ctx fits** → ``requested_ctx`` unchanged, no notes.
+    - **ctx unsafe, no override** → capped to ``fit.safe_ctx``; the notes say
+      what was capped, why, and how to force the original value.
+    - **ctx unsafe, ``override=True``** → ``requested_ctx`` honoured (the
+      caller has decided the user explicitly asked for it), but the notes warn
+      it exceeds the safe ctx and may spill / OOM.
+
+    ``effective_ctx == 0`` means no context window is safe (the model alone
+    does not fit); the caller should refuse to load rather than pass 0.
+    """
+    fit = check_fit(report, model, requested_ctx, kv_dtype=kv_dtype)
+    if fit.fits:
+        return requested_ctx, []
+
+    notes = [f"requested ctx {requested_ctx} is unsafe on this machine:"]
+    notes.extend(f"  - {reason}" for reason in fit.reasons)
+
+    if override:
+        notes.append(
+            f"override: loading with ctx {requested_ctx} anyway "
+            f"(this machine's safe ctx is {fit.safe_ctx}) — the KV cache may "
+            f"spill to RAM and risk an OOM kill"
+        )
+        return requested_ctx, notes
+
+    if fit.safe_ctx <= 0:
+        notes.append(
+            "no context window is safe for this model on this machine (the "
+            "model alone does not fit in usable VRAM); refusing to load"
+        )
+        return 0, notes
+
+    notes.append(
+        f"capped ctx {requested_ctx} -> {fit.safe_ctx}; re-run with the "
+        f"override flag to force ctx {requested_ctx} anyway"
+    )
+    return fit.safe_ctx, notes
