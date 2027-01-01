@@ -50,11 +50,11 @@
 <div class="wrap">
   <span class="badge">Omarchy Linux</span>
   <h1>oma-ai-deploy <span class="sub">/ local AI, zero cloud</span></h1>
-  <p class="lede">Get a local AI running on a fresh Omarchy install. It detects your
-  hardware, then deploys a model for your GPU &mdash; either the curated
-  whitelist via Lemonade&nbsp;Server, or Omarchy's built-in <code>omarchy-models</code>
-  system &mdash; verifies real inference, and wires up a coding agent (Pi or
-  Hermes). No cloud, no API keys.</p>
+  <p class="lede">Get a local AI running on a fresh Omarchy install. A guided
+  wizard detects your hardware, installs Lemonade&nbsp;Server, downloads a vetted
+  model for your GPU (sized to fit your memory), verifies real inference, and
+  points you at Omarchy's menus to wire up your agent (Pi or Hermes). No cloud,
+  no API keys.</p>
 
   <h2>Install</h2>
   <div class="install">
@@ -62,20 +62,21 @@
     <button class="copy" onclick="copyCmd(this)">Copy</button>
   </div>
   <p class="note">Fetches the tool to <code>~/oma-ai-deploy</code>, sets up its
-  Python environment, and <strong>starts the guided deploy automatically</strong> —
-  no second command. It pauses before any system changes and reminds you to take
-  an <code>omarchy-snapshot</code>.</p>
+  Python environment, and <strong>starts the guided wizard automatically</strong> —
+  no second command. The wizard pauses before any system changes and reminds you
+  to take an <code>omarchy-snapshot</code>. On a brand-new machine, run
+  <code>omarchy update</code> first (it snapshots automatically).</p>
 
   <h2>What happens next</h2>
   <div class="card">
-    <p style="margin:0">The guided deploy starts on its own: detects hardware &rarr;
-    you pick a backend &mdash; the curated whitelist (Lemonade&nbsp;Server) or
-    Omarchy's built-in <code>omarchy-models</code> (picks and fits the model for
-    you) &rarr; deploys the model &rarr; verifies inference &rarr; wires up your
-    agent (Pi or Hermes).</p>
-    <p class="note">To run it again later, or rewire your agent:</p>
+    <p style="margin:0">The wizard starts on its own: detects your hardware &rarr;
+    installs Lemonade&nbsp;Server &rarr; downloads a vetted model for your GPU
+    (sized to fit your memory) &rarr; verifies real inference &rarr; points you at
+    Omarchy's menus to wire up your agent (Pi or Hermes). Nothing is downloaded
+    until you've chosen.</p>
+    <p class="note">To run the wizard again later:</p>
     <pre style="padding-right:16px">cd ~/oma-ai-deploy
-bash scripts/smoke.sh</pre>
+uv run oma-ai wizard</pre>
   </div>
 
   <h2>Requirements</h2>

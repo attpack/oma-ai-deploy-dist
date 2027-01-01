@@ -173,6 +173,22 @@ smoke_hermes() {
     # (only the 8B). Download it now if missing - ensure-model is a no-op when
     # it is already present, and never loads (load_model below does, with the
     # 64K ctx Hermes requires).
+    #
+    # The 30B is a ~18 GB download, so confirm first (standing rule: no model is
+    # pulled until the user has chosen). `--yes` skips the prompt; with no
+    # terminal available it is skipped, never surprise-pulled. Pi uses the 8B
+    # the wizard already installed — no extra download.
+    if [ "$ASSUME_YES" != "1" ]; then
+      log "Hermes needs the ~18 GB Qwen3-30B-A3B (>=64K ctx); Pi uses the 8B."
+      printf '  Download the ~18 GB Qwen3-30B for Hermes? [y/N] ' >&2
+      reply=""
+      IFS= read -r reply </dev/tty 2>/dev/null || IFS= read -r reply || reply=""
+      case "$reply" in
+        [yY]|[yY][eE][sS]) ;;
+        *) log "skipping the Hermes 30B download (re-run with --yes, or wire Pi instead)"
+           return 1 ;;
+      esac
+    fi
     "${OMA[@]}" ensure-model --model "$MODEL_HERMES_ID" || return 1
     load_model "$HERMES_MODEL" --ctx-size "$HERMES_CTX" --save-options || return 1
   fi

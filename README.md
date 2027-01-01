@@ -11,30 +11,29 @@ model from the GPU whitelist → deploy with Lemonade Server → verify → wire
 
 ## Install
 
+On a brand-new machine, update Omarchy first (it creates a restore point
+automatically), then run the installer:
+
 ```bash
+omarchy update
 curl -fsSL https://attpack.github.io/oma-ai-deploy-dist/install.sh | bash
 ```
 
-This fetches the tool, sets up its environment, and **starts the guided deploy
-automatically** — no second command. The deploy detects your hardware, then you
-pick one of **two model backends**:
+This fetches the tool, sets up its environment, and **starts the guided wizard
+automatically** — no second command. The wizard detects your hardware, installs
+Lemonade Server, downloads a vetted model for your GPU (sized so it fits your
+memory), and verifies real inference. It pauses before making system changes and
+reminds you to take an `omarchy-snapshot` checkpoint first. Nothing is
+downloaded until you've chosen a model.
 
-1. **oma-ai default** — installs Lemonade Server and pulls a whitelisted model
-   for your GPU (explicit VRAM fit, fully tested).
-2. **Omarchy recipe** — uses `omarchy-models`, Omarchy's built-in local-model
-   system. It picks the best model for your machine and checks VRAM/RAM fit for
-   you — no AI knowledge needed.
+When the wizard finishes, it points you at Omarchy's menus to wire up your
+coding agent (Pi or Hermes).
 
-Either way it verifies real inference and wires up a coding agent. It pauses
-before making system changes and reminds you to take an `omarchy-snapshot`
-checkpoint first. (The two backends each want a full GPU on small cards — they
-are alternatives, not a pair.)
-
-To run the deploy again later (or rewire your agent):
+To run the wizard again later:
 
 ```bash
 cd ~/oma-ai-deploy
-bash scripts/smoke.sh
+uv run oma-ai wizard
 ```
 
 ## Requirements
@@ -55,12 +54,12 @@ with your GPU model and we'll evaluate it.
 
 ## What it does
 
-1. `oma-ai detect` — reports your GPU, VRAM, RAM, and OS.
-2. You pick a backend: the curated whitelist (Lemonade Server), or Omarchy's
-   own `omarchy-models` system (picks + fits the model for you).
-3. Deploys the model (whitelist pull, or `omarchy models use best text`).
+1. The wizard runs `oma-ai detect` — reports your GPU, VRAM, RAM, and OS.
+2. Installs Lemonade Server (pausing at a snapshot gate before any change).
+3. Downloads a vetted model for your GPU from the curated whitelist (sized so
+   it fits your memory) — nothing is pulled until you've chosen.
 4. Verifies the server is answering and runs a quick inference test.
-5. Wires up a coding agent (Pi or Hermes) against your local model.
+5. Points you at Omarchy's menus to wire up your coding agent (Pi or Hermes).
 
 ## Layout
 

@@ -3,9 +3,14 @@
 # oma-ai-deploy installer
 # ---------------------------------------------------------------------------
 # Get a local AI running on a fresh Omarchy Linux install. This script fetches
-# the tool and sets up its Python environment. It does NOT change your system —
-# the actual deploy (hardware detection, Lemonade Server, model, agent wiring)
-# is a separate, guided, interactive step you run afterwards.
+# the tool, sets up its Python environment, then hands off to the guided wizard
+# (oma-ai wizard) — the first-run experience. The wizard walks you through
+# hardware detection, Lemonade Server, model download and verification, pausing
+# at a snapshot gate before any system change. Agent wiring is a deliberate
+# next step: the wizard points you at Omarchy's menus for it.
+#
+# On a factory-fresh machine, run `omarchy update` FIRST (it snapshots
+# automatically), then run this installer.
 #
 # Usage:
 #   curl -fsSL https://attpack.github.io/oma-ai-deploy-dist/install.sh | bash
@@ -76,28 +81,26 @@ else
   exit 1
 fi
 
-# Hand off to the interactive guided deploy, so the user goes straight from the
-# curl command into the setup — no second command to run.
+# Hand off to the interactive wizard, so the user goes straight from the curl
+# command into the guided setup — no second command to run.
 #
-# Two things this has to handle:
-#   * `curl | bash` occupies stdin with the script text, which would break
-#     smoke.sh's keyboard prompts — so re-attach stdin to the controlling
-#     terminal (/dev/tty).
-#   * smoke.sh runs `uv run oma-ai`, which must happen inside the install
-#     directory, so cd there first.
-# If there's no terminal to read from (scripted/CI run), print the command.
+# The wizard (oma-ai wizard) is a Textual TUI: it needs a real terminal for
+# keyboard input and full-screen rendering, and it paints its UI to stderr.
+# `curl | bash` occupies stdin with the script text, so re-attach stdin to the
+# controlling terminal (/dev/tty); stderr is already the terminal, which is
+# exactly where the wizard draws. `uv run oma-ai` must run inside the install
+# directory. If there's no terminal to read from (scripted/CI run), print the
+# command instead of hanging.
 echo
-echo "Install complete — starting the guided AI setup."
+echo "Install complete — starting the guided AI setup (the wizard)."
 if [ -t 0 ]; then
-  cd "$INSTALL_DIR" && exec bash scripts/smoke.sh
+  cd "$INSTALL_DIR" && exec uv run oma-ai wizard
 elif ( : </dev/tty ) 2>/dev/null; then
   # `curl | bash` left stdin on the script pipe, but a real terminal exists:
-  # hand stdin over to it so smoke.sh's keyboard prompts work. The availability
-  # probe runs in a subshell with its own stderr silenced, so it neither prints
-  # an error nor redirects THIS shell's stderr - which matters, because the old
-  # form `exec 3</dev/tty 2>/dev/null` silently sent smoke.sh's prompts and
-  # error messages to /dev/null, where the user never saw them.
-  cd "$INSTALL_DIR" && exec bash scripts/smoke.sh </dev/tty
+  # hand stdin over to it so the wizard's keyboard input works. The probe runs
+  # in a subshell with its own stderr silenced, so it neither prints an error
+  # nor redirects THIS shell's stderr.
+  cd "$INSTALL_DIR" && exec uv run oma-ai wizard </dev/tty
 else
-  printf '\nStart the guided setup with:\n\n    cd %s && bash scripts/smoke.sh\n\n' "$INSTALL_DIR"
+  printf '\nStart the guided setup with:\n\n    cd %s && uv run oma-ai wizard\n\n' "$INSTALL_DIR"
 fi
