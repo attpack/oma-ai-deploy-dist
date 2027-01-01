@@ -1,8 +1,7 @@
 """oma-ai command-line interface.
 
 Subcommands: detect, install-server, install, verify.
-The Textual wizard (Phase 4) will chain these; `oma-ai wizard` is a stub
-until then.
+`oma-ai wizard` chains them in a Textual TUI for first-time users (Phase 4).
 """
 
 from __future__ import annotations
@@ -56,6 +55,13 @@ def cmd_detect(args: argparse.Namespace) -> int:
     }
     print(json.dumps(output, indent=2))
     return 0
+
+
+def cmd_wizard(args: argparse.Namespace) -> int:
+    """Launch the Textual guided-setup wizard (Phase 4, task 13)."""
+    from .wizard import run_wizard  # lazy: Textual loads only for the wizard
+
+    return run_wizard()
 
 
 def _emit_plan(steps, dry_run: bool, assume_yes: bool) -> int:
@@ -413,6 +419,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     detect = subparsers.add_parser("detect", help="Detect hardware and print a JSON report")
     detect.set_defaults(handler=cmd_detect)
+
+    wizard = subparsers.add_parser(
+        "wizard", help="Guided first-run setup (interactive Textual wizard)"
+    )
+    wizard.set_defaults(handler=cmd_wizard)
 
     install_server = subparsers.add_parser(
         "install-server", help="Install/configure Lemonade Server"
