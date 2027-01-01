@@ -31,6 +31,9 @@
           "file": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
           "min_vram_bytes": 10737418240,
           "min_ram_bytes": 17179869184,
+          "n_layers": 48,
+          "n_kv_heads": 4,
+          "head_dim": 128,
           "default": false,
           "notes": "MoE (3B active): smarter for assistant duties, partially CPU-offloaded; ~19 GB disk, 16 GB+ RAM."
         }
