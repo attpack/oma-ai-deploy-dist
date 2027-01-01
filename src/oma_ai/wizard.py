@@ -506,8 +506,8 @@ class WizardApp(App):
                 "    Have you taken an omarchy-snapshot checkpoint?\n"
                 "    (Omarchy menu, or `omarchy-snapshot` in a terminal)"
             )
-            button1.update("Yes — proceed")
-            button2.update("Skip this step")
+            button1.label = "Yes — proceed"
+            button2.label = "Skip this step"
             button3.display = False
         elif kind == "sudo":
             prompt.update(
@@ -517,8 +517,8 @@ class WizardApp(App):
                 f"    $ {' '.join(step.command or [])}\n"
                 "    Then choose Continue."
             )
-            button1.update("I ran it — continue")
-            button2.update("Skip this step")
+            button1.label = "I ran it — continue"
+            button2.label = "Skip this step"
             button3.display = False
         else:  # failure
             prompt.update(
@@ -526,9 +526,9 @@ class WizardApp(App):
                 f"    {step.description}\n"
                 "    You can retry, skip it, or exit."
             )
-            button1.update("Retry")
-            button2.update("Skip this step")
-            button3.update("Exit")
+            button1.label = "Retry"
+            button2.label = "Skip this step"
+            button3.label = "Exit"
             button3.display = True
         self._show_bar("bar-gate")
         button1.focus()
