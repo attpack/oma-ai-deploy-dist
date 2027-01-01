@@ -75,10 +75,15 @@ def plan_install_server(gpu: GpuSpec | None) -> list[Step]:
         ),
     ]
     if not has_lemonade():
+        # lemonade-server ships in Arch's EXTRA repo (verified on the
+        # factory-reset testpc, 2027-01-01), so use `omarchy pkg add`
+        # (official repos) — NOT `omarchy pkg aur add`: the AUR variant
+        # returns false for extra-repo packages, which surfaced as a hard
+        # step failure under the wizard's non-interactive (stdin=DEVNULL) runner.
         steps.append(
             Step(
-                "Install lemonade-server from the AUR (Omarchy routes AUR via yay)",
-                ["omarchy", "pkg", "aur", "add", "lemonade-server"],
+                "Install lemonade-server from Arch's extra repo",
+                ["omarchy", "pkg", "add", "lemonade-server"],
                 snapshot_required=True,
             )
         )
