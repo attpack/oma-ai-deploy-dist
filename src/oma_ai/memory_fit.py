@@ -245,26 +245,33 @@ def apply_ctx_guard(
     if fit.fits:
         return requested_ctx, []
 
-    notes = [f"requested ctx {requested_ctx} is unsafe on this machine:"]
-    notes.extend(f"  - {reason}" for reason in fit.reasons)
-
     if override:
-        notes.append(
-            f"override: loading with ctx {requested_ctx} anyway "
-            f"(this machine's safe ctx is {fit.safe_ctx}) — the KV cache may "
-            f"spill to RAM and risk an OOM kill"
-        )
-        return requested_ctx, notes
+        return requested_ctx, [
+            f"WARNING override: ctx {requested_ctx} exceeds this machine's safe "
+            f"ctx {fit.safe_ctx} — the KV cache may spill to RAM and risk an "
+            f"OOM kill (you asked to override the cap)."
+        ]
 
     if fit.safe_ctx <= 0:
-        notes.append(
-            "no context window is safe for this model on this machine (the "
-            "model alone does not fit in usable VRAM); refusing to load"
-        )
-        return 0, notes
+        # No safe ctx exists: the model alone does not fit, or headroom leaves
+        # nothing usable. Refuse rather than hand lemonade a bogus ctx.
+        return 0, [
+            *fit.reasons,
+            "No safe context window exists for this model on this machine; "
+            "refusing to load.",
+        ]
 
-    notes.append(
-        f"capped ctx {requested_ctx} -> {fit.safe_ctx}; re-run with the "
-        f"override flag to force ctx {requested_ctx} anyway"
-    )
-    return fit.safe_ctx, notes
+    # Approved inform wording (docs/memory-fit-guard-spec.md): what was capped,
+    # why, the OOM risk, and how to override. Numbers are computed for this
+    # machine / model / ctx.
+    needed_gib = (
+        fit.model_footprint_bytes + requested_ctx * fit.kv_bytes_per_token
+    ) / 1024**3
+    return fit.safe_ctx, [
+        f"Context capped {requested_ctx} -> {fit.safe_ctx} to fit this machine: "
+        f"model ~{_gib(fit.model_footprint_bytes)} GiB + KV "
+        f"~{fit.kv_bytes_per_token / 1024**2:.2f} MiB/token must fit "
+        f"~{_gib(fit.vram_available_bytes)} GiB usable VRAM; {requested_ctx} "
+        f"needs ~{needed_gib:.1f} GiB -> OOM risk. Override with --force-ctx "
+        f"(not recommended — a cap prevents crashes)."
+    ]
