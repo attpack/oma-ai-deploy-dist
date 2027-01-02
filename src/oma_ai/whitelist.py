@@ -37,6 +37,39 @@ class ModelSpec:
     n_layers: int = 0
     n_kv_heads: int = 0
     head_dim: int = 0
+    # Agent-aware suitability flags (docs/agent-wiring-spec.md, Task A).
+    needs_offload: bool = False  # weights exceed VRAM -> partial CPU offload
+    kv_safe: bool = False        # q8_0 KV safe? False = fp16-only (conservative)
+    pairs_with: list[str] = field(default_factory=list)  # agents validated for
+    known_issues: str = ""       # caveat shown to the user at pick time
+    # Roster metadata (Path B): role/vision drive selection + display.
+    vision: bool = False         # model accepts image input (multimodal)
+    role: str = ""               # curated role label, e.g. "hermes-fast", "fallback"
+    # Hybrid / sliding-window attention (Path B KV model). Only the counted
+    # layers grow their KV cache with context; linear (Gated DeltaNet) and
+    # sliding-window layers hold a fixed-size or window-bounded state that is
+    # accounted for in min_vram_bytes instead. 0 = unspecified -> n_layers
+    # (uniform attention), which keeps every pre-Path-B entry backward compatible.
+    kv_layers: int = 0
+    attention_type: str = ""     # "uniform" | "hybrid_linear" | "sliding_window"
+    floor_exception: bool = False  # explicitly allowed below an agent's min_ctx
+    # Uncensored / abliterated variants — a user-facing toggle in the model list
+    # (the wizard can show/hide them); curated like any other whitelist entry.
+    uncensored: bool = False
+    # Minimum Lemonade release whose bundled llama.cpp can load this model's
+    # architecture (e.g. "2026.51"); empty = no gate. The installer must refuse
+    # below this — the whitelist is the functionality gateway. MiniCPM5 (stock +
+    # uncensored) needs llama.cpp b12847+ (minicpm5_moe), i.e. Lemonade >= 2026.51.
+    min_lemonade: str = ""
+
+
+@dataclass
+class AgentSpec:
+    """A coding agent's context requirement (docs/agent-wiring-spec.md)."""
+
+    id: str
+    name: str
+    min_ctx: int = 0  # minimum context the agent needs (hermes: 65536)
 
 
 @dataclass
@@ -54,6 +87,7 @@ class GpuSpec:
 class Whitelist:
     version: int = 1
     gpus: list[GpuSpec] = field(default_factory=list)
+    agents: list[AgentSpec] = field(default_factory=list)
 
 
 @dataclass
@@ -136,16 +170,63 @@ def validate_whitelist(data: object) -> list[str]:
                 "n_layers",
                 "n_kv_heads",
                 "head_dim",
+                "kv_layers",
             ):
                 value = model.get(key, 0)
                 if not isinstance(value, int) or value < 0:
                     errors.append(f"{mw}.{key} must be a non-negative integer")
+            for key in ("needs_offload", "kv_safe"):
+                if key in model and not isinstance(model[key], bool):
+                    errors.append(f"{mw}.{key} must be a boolean")
+            pw = model.get("pairs_with", [])
+            if not isinstance(pw, list) or any(not isinstance(p, str) for p in pw):
+                errors.append(f"{mw}.pairs_with must be a list of strings")
+            if "known_issues" in model and not isinstance(model["known_issues"], str):
+                errors.append(f"{mw}.known_issues must be a string")
+            for key in ("vision", "floor_exception", "uncensored"):
+                if key in model and not isinstance(model[key], bool):
+                    errors.append(f"{mw}.{key} must be a boolean")
+            if "role" in model and not isinstance(model["role"], str):
+                errors.append(f"{mw}.role must be a string")
+            if "attention_type" in model and not isinstance(model["attention_type"], str):
+                errors.append(f"{mw}.attention_type must be a string")
+            if "min_lemonade" in model and not isinstance(model["min_lemonade"], str):
+                errors.append(f"{mw}.min_lemonade must be a string")
+            kv_l = model.get("kv_layers", 0)
+            n_l = model.get("n_layers", 0)
+            if isinstance(kv_l, int) and isinstance(n_l, int):
+                if kv_l > 0 and n_l > 0 and kv_l > n_l:
+                    errors.append(
+                        f"{mw}.kv_layers ({kv_l}) cannot exceed n_layers ({n_l})"
+                    )
             if model.get("default") is True:
                 n_default += 1
             elif "default" in model and model["default"] is not False:
                 errors.append(f"{mw}.default must be a boolean")
         if n_default != 1:
             errors.append(f"{where} must have exactly one default model (found {n_default})")
+    agents = data.get("agents", [])
+    if not isinstance(agents, list):
+        errors.append("agents must be a list")
+        agents = []
+    seen_agent_ids: set[str] = set()
+    for i, agent in enumerate(agents):
+        where = f"agents[{i}]"
+        if not isinstance(agent, dict):
+            errors.append(f"{where} must be an object")
+            continue
+        aid = agent.get("id")
+        if not isinstance(aid, str) or not GPU_ID_RE.match(aid):
+            errors.append(f"{where}.id must be a lowercase slug, got {aid!r}")
+        if isinstance(aid, str) and aid in seen_agent_ids:
+            errors.append(f"{where}.id duplicate: {aid}")
+        if isinstance(aid, str):
+            seen_agent_ids.add(aid)
+        if not isinstance(agent.get("name"), str) or not agent.get("name", "").strip():
+            errors.append(f"{where}.name must be a non-empty string")
+        mctx = agent.get("min_ctx", 0)
+        if not isinstance(mctx, int) or mctx < 0:
+            errors.append(f"{where}.min_ctx must be a non-negative integer")
     return errors
 
 
@@ -166,6 +247,17 @@ def _to_whitelist(data: dict) -> Whitelist:
                 n_layers=m.get("n_layers", 0),
                 n_kv_heads=m.get("n_kv_heads", 0),
                 head_dim=m.get("head_dim", 0),
+                needs_offload=m.get("needs_offload", False),
+                kv_safe=m.get("kv_safe", False),
+                pairs_with=list(m.get("pairs_with", [])),
+                known_issues=m.get("known_issues", ""),
+                vision=m.get("vision", False),
+                role=m.get("role", ""),
+                kv_layers=m.get("kv_layers", 0),
+                attention_type=m.get("attention_type", ""),
+                floor_exception=m.get("floor_exception", False),
+                uncensored=m.get("uncensored", False),
+                min_lemonade=m.get("min_lemonade", ""),
             )
             for m in gpu["models"]
         ]
@@ -180,7 +272,11 @@ def _to_whitelist(data: dict) -> Whitelist:
                 models=models,
             )
         )
-    return Whitelist(version=data["version"], gpus=gpus)
+    agents = [
+        AgentSpec(id=a["id"], name=a["name"], min_ctx=a.get("min_ctx", 0))
+        for a in data.get("agents", [])
+    ]
+    return Whitelist(version=data["version"], gpus=gpus, agents=agents)
 
 
 def load_whitelist(path: str | None = None) -> Whitelist:

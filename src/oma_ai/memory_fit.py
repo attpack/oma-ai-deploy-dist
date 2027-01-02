@@ -119,6 +119,20 @@ def _gib(b: int) -> str:
     return f"{b / 1024**3:.1f}"
 
 
+def effective_kv_layers(model: ModelSpec) -> int:
+    """Layers whose KV cache grows with context (Path B KV model).
+
+    Uniform-attention models keep KV in every layer, so this is ``n_layers``.
+    Hybrid (Gated DeltaNet) and sliding-window models only grow KV in their
+    full/global-attention layers; their linear and sliding-window layers hold a
+    fixed-size or window-bounded state that is accounted for in
+    ``min_vram_bytes`` instead. ``kv_layers == 0`` means unspecified -> fall
+    back to ``n_layers`` (uniform assumption), keeping pre-Path-B entries
+    backward compatible.
+    """
+    return model.kv_layers if model.kv_layers > 0 else model.n_layers
+
+
 def check_fit(
     report: SystemReport,
     model: ModelSpec,
@@ -135,7 +149,7 @@ def check_fit(
     reasons: list[str] = []
     kv_dtype_bytes = KV_DTYPE_BYTES.get(kv_dtype, 2)
     kv_per_token = kv_bytes_per_token(
-        model.n_layers, model.n_kv_heads, model.head_dim, kv_dtype_bytes
+        effective_kv_layers(model), model.n_kv_heads, model.head_dim, kv_dtype_bytes
     )
     footprint = model.min_vram_bytes
 
@@ -275,3 +289,127 @@ def apply_ctx_guard(
         f"needs ~{needed_gib:.1f} GiB -> OOM risk. Override with --force-ctx "
         f"(not recommended — a cap prevents crashes)."
     ]
+
+
+# --- RAM-side budget (finding #5 protection; docs/agent-wiring-spec.md Task B) ---
+
+
+@dataclass
+class RamBudget:
+    """Whether a model's RAM footprint + KV cache fits system RAM.
+
+    The finding-#5 lesson: **VRAM-fit does not imply RAM-safe.** For offloaded
+    models (weights exceed VRAM) part of the model lives in system RAM, and at
+    long contexts the KV cache can spill into RAM as well. This budget requires
+    the model's RAM requirement (``min_ram_bytes``) plus the KV cache to fit
+    physical RAM (after ``RAM_HEADROOM_BYTES``), paralleling :class:`MemoryFit`
+    so the two guards can later be combined (min of the safe ctx's).
+
+    ``safe_ctx`` is the largest context whose KV cache fits RAM after the model's
+    RAM footprint; ``fits`` is ``requested_ctx <= safe_ctx``.
+    """
+
+    fits: bool
+    requested_ctx: int
+    safe_ctx: int
+    ram_available_bytes: int
+    model_ram_bytes: int
+    kv_bytes_per_token: int
+    reasons: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "fits": self.fits,
+            "requested_ctx": self.requested_ctx,
+            "safe_ctx": self.safe_ctx,
+            "ram_available_bytes": self.ram_available_bytes,
+            "model_ram_bytes": self.model_ram_bytes,
+            "kv_bytes_per_token": self.kv_bytes_per_token,
+            "reasons": list(self.reasons),
+        }
+
+
+def check_ram_budget(
+    report: SystemReport,
+    model: ModelSpec,
+    requested_ctx: int,
+    kv_dtype: str = DEFAULT_KV_DTYPE,
+) -> RamBudget:
+    """Check whether system RAM can hold the model + KV cache at ``requested_ctx``.
+
+    Complements the VRAM rule in :func:`check_fit`. The VRAM rule sizes ctx so the
+    KV cache stays in VRAM; this budget catches what that rule misses —
+    intentionally-offloaded models (the 30B), ``--force-ctx`` overrides past the
+    VRAM cap, and unified-memory APUs where "VRAM" and RAM are one shared pool.
+
+    Conservative by design: ``min_ram_bytes`` (the model's RAM requirement,
+    covering offloaded weights) is a fixed footprint, and the KV cache at
+    ``requested_ctx`` must also fit whatever RAM is left. Constants are calibrated
+    against real hardware in Phase 4 testing (the finding-#5 soak).
+    """
+    reasons: list[str] = []
+    kv_dtype_bytes = KV_DTYPE_BYTES.get(kv_dtype, 2)
+    kv_per_token = kv_bytes_per_token(
+        effective_kv_layers(model), model.n_kv_heads, model.head_dim, kv_dtype_bytes
+    )
+
+    if not report.ram_bytes:
+        return RamBudget(
+            fits=True,
+            requested_ctx=requested_ctx,
+            safe_ctx=0,
+            ram_available_bytes=0,
+            model_ram_bytes=model.min_ram_bytes,
+            kv_bytes_per_token=kv_per_token,
+            reasons=["system RAM unknown; cannot verify the RAM budget (assuming OK)"],
+        )
+
+    ram_available = report.ram_bytes - RAM_HEADROOM_BYTES
+    if ram_available <= 0:
+        return RamBudget(
+            fits=False,
+            requested_ctx=requested_ctx,
+            safe_ctx=0,
+            ram_available_bytes=ram_available,
+            model_ram_bytes=model.min_ram_bytes,
+            kv_bytes_per_token=kv_per_token,
+            reasons=[
+                f"system RAM ({_gib(report.ram_bytes)} GiB) minus headroom "
+                f"({_gib(RAM_HEADROOM_BYTES)} GiB) leaves nothing usable"
+            ],
+        )
+
+    if kv_per_token <= 0:
+        return RamBudget(
+            fits=False,
+            requested_ctx=requested_ctx,
+            safe_ctx=0,
+            ram_available_bytes=ram_available,
+            model_ram_bytes=model.min_ram_bytes,
+            kv_bytes_per_token=0,
+            reasons=[
+                "model architecture unknown (n_layers/n_kv_heads/head_dim); "
+                "cannot estimate the KV cache for the RAM budget"
+            ],
+        )
+
+    # RAM left for the KV cache after the model's fixed RAM footprint.
+    safe = safe_ctx_for(ram_available, model.min_ram_bytes, kv_per_token)
+    fits = requested_ctx <= safe
+    if not fits:
+        reasons.append(
+            f"RAM budget: model needs ~{_gib(model.min_ram_bytes)} GiB and the KV "
+            f"cache at ctx {requested_ctx} must fit what's left of ~"
+            f"{_gib(ram_available)} GiB (after {_gib(RAM_HEADROOM_BYTES)} GiB "
+            f"headroom); safe RAM ctx ≈ {safe} — a larger ctx spills the KV cache "
+            f"to RAM and risks an OOM kill (finding #5)"
+        )
+    return RamBudget(
+        fits=fits,
+        requested_ctx=requested_ctx,
+        safe_ctx=safe,
+        ram_available_bytes=ram_available,
+        model_ram_bytes=model.min_ram_bytes,
+        kv_bytes_per_token=kv_per_token,
+        reasons=reasons,
+    )
