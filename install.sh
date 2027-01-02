@@ -6,8 +6,9 @@
 # the tool, sets up its Python environment, then hands off to the guided wizard
 # (oma-ai wizard) — the first-run experience. The wizard walks you through
 # hardware detection, Lemonade Server, model download and verification, pausing
-# at a snapshot gate before any system change. Agent wiring is a deliberate
-# next step: the wizard points you at Omarchy's menus for it.
+# at a snapshot gate before any system change. At the end the wizard wires your
+# coding agent(s) (Pi / Hermes) to the local model itself and shows how to
+# launch them — no Omarchy-menu detour.
 #
 # On a factory-fresh machine, run `omarchy update` FIRST (it snapshots
 # automatically), then run this installer.
