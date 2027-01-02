@@ -183,3 +183,25 @@ def wire_hermes(
             return False, lines + [f"hermes: '{key}' exited {proc.returncode}"]
         lines.append(f"hermes: set {key}")
     return True, lines + [f"hermes: wired to {model} (ctx {ctx})"]
+
+
+def set_omarchy_default_agent(name: str, runner=subprocess.run) -> tuple[bool, str]:
+    """Make `name` Omarchy's default agent WITHOUT launching it.
+
+    ``omarchy default agent --select <name>`` is the official lever (the agents
+    panel's star): it validates the agent is installed and writes
+    ``~/.config/omarchy/defaults/agent`` — the file Super+` and the agents
+    widget read. The plain form (``omarchy default agent <name>``) also
+    LAUNCHES the agent, which the wizard must not do as a side effect.
+    ``oma-ai reset`` restores this file from its pre-deploy backup.
+    """
+    cmd = ["omarchy", "default", "agent", "--select", name]
+    try:
+        proc = runner(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"could not set the Omarchy default agent: {exc}"
+    if proc.returncode == 0:
+        return True, f"Omarchy default agent → {name} (Super+` launches it)"
+    detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+    tail = f": {detail[-1].strip()}" if detail else ""
+    return False, f"could not set the Omarchy default agent → {name}{tail}"

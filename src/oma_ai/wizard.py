@@ -36,6 +36,7 @@ from .agents import (
     detect_agents,
     hermes_base_url,
     pi_base_url,
+    set_omarchy_default_agent,
     wire_hermes,
     wire_pi,
 )
@@ -563,17 +564,35 @@ class WizardApp(App):
                 self.call_from_thread(self._log, f"  {line}")
             if ok:
                 wired.append("hermes")
-        self.call_from_thread(self._configure_done, wired)
+        # Hook the wired agent into Omarchy's Super+` / agents widget: with a
+        # single agent, make it the default (no launch). With two, leave the
+        # chooser — which agent Super+` opens is a user preference.
+        default_set = ""
+        if len(wired) == 1:
+            d_ok, d_line = set_omarchy_default_agent(wired[0])
+            self.call_from_thread(self._log, f"  {d_line}")
+            if d_ok:
+                default_set = wired[0]
+        elif len(wired) > 1:
+            self.call_from_thread(
+                self._log,
+                "  Two agents wired — Super+` shows the agent chooser.\n"
+                "  Pick a default there (the star), or run:\n"
+                "      omarchy default agent --select <name>",
+            )
+        self.call_from_thread(self._configure_done, wired, default_set)
 
-    def _configure_done(self, wired: list[str]) -> None:
+    def _configure_done(self, wired: list[str], default_set: str = "") -> None:
         self._log("")
         self._log("  ▶ Launch your agent:")
         if "pi" in wired:
-            self._log("      Pi     — type  pi  in a terminal, or Super+` (Quake terminal)")
+            self._log("      Pi     — type  pi  in a terminal")
         if "hermes" in wired:
             self._log("      Hermes — Super+Space → type 'hermes' → Enter")
         if not wired:
             self._log("      (no agent wired — install Pi or Hermes, then re-run)")
+        if default_set:
+            self._log(f"  Super+` now launches {default_set} directly.")
         self._log("")
         self._log("  Undo anything, anytime:  oma-ai reset")
         self._show_bar("bar-configure")
