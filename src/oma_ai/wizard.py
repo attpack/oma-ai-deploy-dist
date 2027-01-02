@@ -31,7 +31,14 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Footer, Header, RichLog, Static
 from textual.worker import get_current_worker
 
-from .agents import detect_agents, hermes_base_url, pi_base_url, wire_hermes, wire_pi
+from .agents import (
+    AgentStatus,
+    detect_agents,
+    hermes_base_url,
+    pi_base_url,
+    wire_hermes,
+    wire_pi,
+)
 from .detect import SystemReport, detect_system
 from .lemonade import (
     DEFAULT_SERVER_URL,
@@ -41,6 +48,7 @@ from .lemonade import (
     plan_install_server,
     verify_server,
 )
+from .reset import record_deployment
 from .whitelist import GpuSpec, MatchResult, ModelSpec, load_whitelist, match_gpu
 
 # The agent-friendly context window we request; the memory-fit guard caps it
@@ -490,6 +498,35 @@ class WizardApp(App):
         self._show_bar(None)
         self._wire_worker()
 
+    def _record_before_wiring(self, model_name: str, status: AgentStatus) -> None:
+        """Snapshot agent configs + deploy state BEFORE touching any config.
+
+        ``oma-ai reset`` restores agent configs from these backups — the finish
+        screen promises "Undo anything, anytime" — so recording AFTER wiring
+        would back up the already-wired state and make undo a no-op.
+        Best-effort: a recording failure warns but never blocks the wiring.
+        """
+        agents = [
+            name
+            for name, installed in (
+                ("pi", status.pi_installed),
+                ("hermes", status.hermes_installed),
+            )
+            if installed
+        ]
+        try:
+            record_deployment(
+                backend=self._gpu.default_backend if self._gpu else "unknown",
+                models=[model_name],
+                agents=agents,
+            )
+        except OSError:
+            self.call_from_thread(
+                self._log,
+                "  ⚠ could not record deploy state — 'oma-ai reset' may not "
+                "fully undo the wiring",
+            )
+
     @work(thread=True, exclusive=True)
     def _wire_worker(self) -> None:
         """Wire the detected agent(s) to the local model.
@@ -510,6 +547,8 @@ class WizardApp(App):
                 "  No coding agent detected on this machine.\n"
                 "  Install Pi or Hermes, then re-run this wizard to wire it.",
             )
+        if status.any_installed:
+            self._record_before_wiring(model_name, status)
         if status.pi_installed:
             try:
                 for line in wire_pi(model_name, pi_base_url(DEFAULT_SERVER_URL)):
