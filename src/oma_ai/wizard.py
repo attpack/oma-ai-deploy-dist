@@ -12,7 +12,8 @@ UX rules (standing, PROJECT.md + Adrian):
 - Pause-for-key at information gates; nothing scrolls past a first-time reader.
 - Borders + emoji + line prefixes separate process output (heavy border,
   ``  | `` lines) from interactive prompts (accent-bordered action bar).
-- Menu-first: the configure step points at Omarchy's own menus/levers.
+- Agent wiring is done by the wizard itself — it writes each detected agent's
+  config directly (the Omarchy menu route was proven broken in testing).
 - Snapshot reminder + gate before every system-modifying step.
 - Safe-by-default: the recommended model is starred, the memory-fit guard caps
   context windows, and a refusal-to-fit is shown, not hidden.
@@ -30,6 +31,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Footer, Header, RichLog, Static
 from textual.worker import get_current_worker
 
+from .agents import detect_agents, hermes_base_url, pi_base_url, wire_hermes, wire_pi
 from .detect import SystemReport, detect_system
 from .lemonade import (
     DEFAULT_SERVER_URL,
@@ -96,6 +98,38 @@ class WizardApp(App):
         height: auto;
         padding: 0 0 1 0;
     }
+    .model-group-head {
+        height: auto;
+        padding: 1 0 0 0;
+        text-style: bold;
+        color: $accent;
+    }
+    .model-card {
+        height: auto;
+        width: 100%;
+    }
+    .model-card Button {
+        width: 100%;
+        margin: 0 0 1 0;
+    }
+    .model-stock Button {
+        border: round $success;
+    }
+    .model-uncensored Button {
+        border: round $accent;
+    }
+    .model-note {
+        height: auto;
+        padding: 0 0 0 2;
+    }
+    .model-gate {
+        height: auto;
+        padding: 0 0 0 2;
+        color: $warning;
+    }
+    #bar-model.hide-uncensored .model-uncensored {
+        display: none;
+    }
     """
 
     BINDINGS = [Binding("ctrl+q", "quit", "Quit", priority=True)]
@@ -112,6 +146,10 @@ class WizardApp(App):
         self._chosen: ModelSpec | None = None
         self._plan_after: str = ""
         self._gate: dict | None = None
+        # One snapshot gate per plan batch (testpc notes #3/#4); the pair is
+        # reset at the start of every batch in _start_plan.
+        self._snapshot_gate_shown: bool = False
+        self._snapshot_confirmed: bool = False
         # Detection is fast (sysfs reads) and needed to build the model bar,
         # so run it once up front. Any failure degrades to a message, not a
         # crash — the wizard must survive weird hardware.
@@ -133,19 +171,38 @@ class WizardApp(App):
                 yield Button("▶ Begin", id="begin", variant="success")
             with Horizontal(id="bar-detect", classes="bar"):
                 yield Button("Continue ▶", id="detect-continue", variant="success")
+                yield Button("🔄 Re-check agents", id="agents-recheck")
                 yield Button("Exit", id="exit-detect")
             with Horizontal(id="bar-nomatch", classes="bar"):
                 yield Button("Exit", id="exit-nomatch", variant="error")
             with Horizontal(id="bar-server", classes="bar"):
                 yield Button("▶ Run server setup", id="server-proceed", variant="success")
                 yield Button("Exit", id="exit-server")
-            with Vertical(id="bar-model", classes="bar"):
+            with Vertical(id="bar-model", classes="bar hide-uncensored"):
+                yield Static(
+                    "Standard models — curated & benchmarked for your GPU:",
+                    classes="model-group-head",
+                )
                 for model in self._models:
-                    star = "★ " if model.default else "   "
-                    yield Button(f"{star}{model.id}  ({model.quant})", id=f"model-{model.id}")
+                    if model.uncensored:
+                        continue
+                    yield from self._model_card(model, uncensored=False)
+                if any(m.uncensored for m in self._models):
+                    yield Static(
+                        "Uncensored variants — fewer refusals, same base model:",
+                        classes="model-group-head model-uncensored",
+                    )
+                    for model in self._models:
+                        if not model.uncensored:
+                            continue
+                        yield from self._model_card(model, uncensored=True)
+                    with Horizontal(classes="model-toggle-row"):
+                        yield Button(
+                            "👁 Show uncensored models", id="toggle-uncensored"
+                        )
             with Horizontal(id="bar-install", classes="bar"):
                 yield Button("▶ Download + load", id="install-proceed", variant="success")
-                yield Button("Choose another model", id="model-back", variant="primary")
+                yield Button("Change selected model", id="model-back", variant="primary")
                 yield Button("Exit", id="exit-install")
             with Horizontal(id="bar-verify", classes="bar"):
                 yield Button("Continue ▶", id="verify-continue", variant="success")
@@ -174,7 +231,7 @@ class WizardApp(App):
         self._log("  2. install the Lemonade Server model runtime")
         self._log("  3. download a curated, benchmarked model that fits your GPU")
         self._log("  4. verify real inference")
-        self._log("  5. point you at Omarchy's menus to wire your agent")
+        self._log("  5. wire your coding agent (Pi / Hermes) to the local model")
         self._log("")
         self._log("Nothing happens until you press Begin. You can exit anytime (Ctrl+Q).")
 
@@ -198,6 +255,36 @@ class WizardApp(App):
             if step.snapshot_required:
                 self._log("      ! system-modifying step — you'll be asked to confirm")
 
+    def _log_agents(self) -> None:
+        """Show which coding agents are installed + why you'd use each.
+
+        Surfaces the Hermes install hint and is re-checkable from the action
+        bar, so a user who installs Hermes mid-wizard never has to restart
+        (testpc note #1).
+        """
+        status = detect_agents()
+        self._log("")
+        self._log("🤖 Coding agents on this machine:")
+        self._log(f"    Pi      : {'✅ installed' if status.pi_installed else '— not found'}")
+        self._log(f"    Hermes  : {'✅ installed' if status.hermes_installed else '— not found'}")
+        self._log("")
+        self._log("    Which to use:")
+        self._log("      Pi     — a coding agent for the terminal; quick, private,")
+        self._log("               offline help while you work.")
+        self._log("      Hermes — a full local assistant for bigger tasks that need")
+        self._log("               more room and context.")
+        if status.pi_installed and status.hermes_installed:
+            self._log("      You have both — reach for Pi on quick terminal coding,")
+            self._log("      Hermes when a task needs more context.")
+        if not status.hermes_installed:
+            self._log("")
+            self._log("    Want Hermes?  Super+Space → type 'hermes' → select install.")
+            self._log("    Then press 'Re-check agents' below — no need to quit.")
+        if not status.any_installed:
+            self._log("")
+            self._log("    No agent yet? Pi ships with Omarchy. Hermes installs via")
+            self._log("    Super+Space → 'hermes'. The wizard wires whichever it finds.")
+
     # -------------------------------------------------------------- dispatch
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -209,10 +296,16 @@ class WizardApp(App):
             self._start_detect()
         elif bid == "detect-continue":
             self._show_server_plan()
+        elif bid == "agents-recheck":
+            self._log("")
+            self._log("🔄 Re-checking agents…")
+            self._log_agents()
         elif bid.startswith("exit"):
             self.exit()
         elif bid == "model-back":
             self._show_model_pick()
+        elif bid == "toggle-uncensored":
+            self._toggle_uncensored()
         elif bid.startswith("model-"):
             self._pick_model(bid.removeprefix("model-"))
         elif bid == "server-proceed":
@@ -259,16 +352,14 @@ class WizardApp(App):
             self._show_bar("bar-nomatch")
             return
         self._log("")
-        self._log(
-            f"  ✅ Whitelist match: {match.gpu.name} ({match.gpu.id}), "
-            f"backend {match.gpu.default_backend}"
-        )
+        self._log(f"  ✅ Whitelist match: {match.gpu.name}")
         if not self._models:
             self._log("  ❌ This GPU matched but no whitelisted model fits this machine.")
             self._show_bar("bar-nomatch")
             return
         if match.model is not None:
             self._log(f"  ★ Recommended model: {match.model.id} ({match.model.quant})")
+        self._log_agents()
         self._show_bar("bar-detect")
 
     def _show_server_plan(self) -> None:
@@ -291,27 +382,66 @@ class WizardApp(App):
         self._log("pauses and asks first — and nothing ever times out on you.")
         self._show_bar("bar-server")
 
+    def _model_card(self, model: ModelSpec, uncensored: bool):
+        """Yield one selectable model card: button + its notes + gate badge.
+
+        Notes live inside the card (next to the selectable button) instead of
+        in a separate log region — the split made users cross-reference two
+        areas (testpc note #6). Colour + grouping come from the card classes.
+        """
+        star = "★ " if model.default else "   "
+        size = (
+            f"{model.min_vram_bytes / 1024**3:.1f} GiB" if model.min_vram_bytes else ""
+        )
+        grp = "model-uncensored" if uncensored else "model-stock"
+        with Vertical(classes=f"model-card {grp}"):
+            yield Button(
+                f"{star}{model.id}  ({model.quant} · {size})",
+                id=f"model-{model.id}",
+            )
+            if model.notes:
+                yield Static(f"    {model.notes}", classes="model-note")
+            yield Static("", id=f"gate-{model.id}", classes="model-gate")
+
     def _show_model_pick(self) -> None:
         self._set_status("Phase 3/5 · 🧠 Choose model")
+        n_stock = sum(1 for m in self._models if not m.uncensored)
+        n_uncensored = sum(1 for m in self._models if m.uncensored)
         self._log("")
-        self._log("🧠 Choose a model (curated + benchmarked for your GPU):")
+        self._log(
+            f"🧠 Choose a model — showing all {len(self._models)} curated for your GPU "
+            f"({n_stock} standard, {n_uncensored} uncensored)."
+        )
+        self._log("   Nothing is downloaded until you pick one.")
+        # Gate badges depend on the installed Lemonade version, which is only
+        # known now (the server-install step may have just changed it) — so
+        # paint them here, never baked into compose().
         for model in self._models:
-            star = "★" if model.default else " "
-            size = (
-                f"{model.min_vram_bytes / 1024**3:.1f} GiB VRAM min"
-                if model.min_vram_bytes
-                else ""
-            )
             gate_error = lemonade_gate_error(model)
-            mark = " ⚠" if gate_error else ""
-            self._log(f"  {star} {model.id}  ({model.quant}, {size}){mark}")
-            if model.notes:
-                self._log(f"      {model.notes}")
-            if gate_error:
-                self._log(f"      ⚠ {gate_error}")
+            try:
+                self.query_one(f"#gate-{model.id}", Static).update(
+                    f"    ⚠ {gate_error}" if gate_error else ""
+                )
+            except Exception:  # noqa: BLE001 - a missing badge must not break the screen
+                pass
         self._log("")
-        self._log("Press the model you want. ★ = the recommended safe default.")
+        self._log(
+            "Press the model you want. ★ = recommended safe default. "
+            "⚠ = needs a newer Lemonade Server."
+        )
+        if n_uncensored:
+            self._log(
+                "Uncensored models are hidden by default — use the toggle to see them."
+            )
         self._show_bar("bar-model")
+
+    def _toggle_uncensored(self) -> None:
+        bar = self.query_one("#bar-model")
+        bar.toggle_class("hide-uncensored")
+        hidden = bar.has_class("hide-uncensored")
+        self.query_one("#toggle-uncensored", Button).label = (
+            "👁 Show uncensored models" if hidden else "🙈 Hide uncensored models"
+        )
 
     def _pick_model(self, model_id: str) -> None:
         model = next((m for m in self._models if m.id == model_id), None)
@@ -356,17 +486,55 @@ class WizardApp(App):
     def _show_configure(self) -> None:
         self._set_status("Finishing · 🔌 Wire your agent")
         self._log("")
-        self._log("🔌 Wire your agent — menu-first (use Omarchy's own controls):")
+        self._log("🔌 Wiring your coding agent(s) to the local model…")
+        self._show_bar(None)
+        self._wire_worker()
+
+    @work(thread=True, exclusive=True)
+    def _wire_worker(self) -> None:
+        """Wire the detected agent(s) to the local model.
+
+        Runs off the UI thread because hermes wiring shells out to
+        ``hermes config set`` once per setting.
+        """
+        model_name = self._chosen.name if self._chosen else ""
+        if not model_name:
+            self.call_from_thread(self._log, "  ❌ No model selected — nothing to wire.")
+            self.call_from_thread(self._show_bar, "bar-configure")
+            return
+        status = detect_agents()
+        wired: list[str] = []
+        if not status.any_installed:
+            self.call_from_thread(
+                self._log,
+                "  No coding agent detected on this machine.\n"
+                "  Install Pi or Hermes, then re-run this wizard to wire it.",
+            )
+        if status.pi_installed:
+            try:
+                for line in wire_pi(model_name, pi_base_url(DEFAULT_SERVER_URL)):
+                    self.call_from_thread(self._log, f"  {line}")
+            except OSError as exc:
+                self.call_from_thread(self._log, f"  ❌ pi: could not write config: {exc}")
+            else:
+                wired.append("pi")
+        if status.hermes_installed:
+            ok, lines = wire_hermes(model_name, hermes_base_url(DEFAULT_SERVER_URL))
+            for line in lines:
+                self.call_from_thread(self._log, f"  {line}")
+            if ok:
+                wired.append("hermes")
+        self.call_from_thread(self._configure_done, wired)
+
+    def _configure_done(self, wired: list[str]) -> None:
         self._log("")
-        self._log("  Hermes:")
-        self._log("    1. Omarchy menu → AI → Hermes")
-        self._log("    2. In Hermes, open Local Models and pick your model —")
-        self._log("       it is served locally by Lemonade Server.")
-        self._log("")
-        self._log("  Pi: ships with Omarchy; point it at the local server if asked.")
-        self._log("")
-        self._log("  Prefer automation? scripts/wire-agent.sh (in this repo)")
-        self._log("  wires Pi/Hermes non-interactively.")
+        self._log("  ▶ Launch your agent:")
+        if "pi" in wired:
+            self._log("      Pi     — type  pi  in a terminal, or Super+` (Quake terminal)")
+        if "hermes" in wired:
+            self._log("      Hermes — Super+Space → type 'hermes' → Enter")
+        if not wired:
+            self._log("      (no agent wired — install Pi or Hermes, then re-run)")
         self._log("")
         self._log("  Undo anything, anytime:  oma-ai reset")
         self._show_bar("bar-configure")
@@ -388,6 +556,9 @@ class WizardApp(App):
 
     def _start_plan(self, steps: list[Step], after: str) -> None:
         self._plan_after = after
+        # Fresh snapshot gate for this batch (notes #3/#4).
+        self._snapshot_gate_shown = False
+        self._snapshot_confirmed = False
         self._show_bar(None)
         if not steps:
             self._plan_complete()
@@ -403,11 +574,21 @@ class WizardApp(App):
                 continue
             self.call_from_thread(self._log, "      $ " + " ".join(step.command))
             if step.snapshot_required:
-                self.call_from_thread(
-                    self._log, "      ! system-modifying step — snapshot recommended"
-                )
-                if self._gate_wait("snapshot", step) != "proceed":
-                    self.call_from_thread(self._log, "      skipped by user")
+                if not self._snapshot_gate_shown:
+                    # Ask once per batch; the answer covers every
+                    # system-modifying step that follows (notes #3/#4).
+                    self._snapshot_gate_shown = True
+                    self.call_from_thread(
+                        self._log, "      ! system-modifying step — snapshot recommended"
+                    )
+                    if self._gate_wait("snapshot", step) != "proceed":
+                        self.call_from_thread(self._log, "      skipped by user")
+                        continue
+                    self._snapshot_confirmed = True
+                elif not self._snapshot_confirmed:
+                    self.call_from_thread(
+                        self._log, "      skipped (snapshot not confirmed for this batch)"
+                    )
                     continue
             if step.command and step.command[0] == "sudo" and not self._sudo_ok():
                 # sudo cannot prompt safely inside the TUI (raw-mode terminal):
@@ -515,10 +696,18 @@ class WizardApp(App):
         button3 = self.query_one("#gate-3", Button)
         if kind == "snapshot":
             prompt.update(
-                "⚠️  System-modifying step:\n"
-                f"    {step.description}\n"
-                "    Have you taken an omarchy-snapshot checkpoint?\n"
-                "    (Omarchy menu, or `omarchy-snapshot` in a terminal)"
+                "⚠️  This step changes your system — pausing to ask first.\n"
+                f"    Step: {step.description}\n"
+                "\n"
+                "    A snapshot is a restore point: it saves your system so you\n"
+                "    can undo these changes if anything goes wrong. Strongly\n"
+                "    recommended before continuing.\n"
+                "\n"
+                "    Take one: via the Omarchy menu, or run\n"
+                "        omarchy-snapshot\n"
+                "    in a terminal.\n"
+                "\n"
+                "    Have you taken a snapshot?"
             )
             button1.label = "Yes — proceed"
             button2.label = "Skip this step"

@@ -195,8 +195,11 @@ def plan_install_server(gpu: GpuSpec | None) -> list[Step]:
     if gpu is not None:
         steps.append(
             Step(
-                f"Set default llama.cpp backend to '{gpu.default_backend}' "
-                f"(alternatives for this GPU: {', '.join(gpu.alternative_backends) or 'none'})",
+                f"Set the llama.cpp backend to '{gpu.default_backend}' — the "
+                f"curated, known-good choice for this GPU (an alternative "
+                f"({', '.join(gpu.alternative_backends) or 'none'}) exists; "
+                f"benchmarking later confirms the better one — nothing to "
+                f"choose now)",
                 ["lemonade", "config", "set", f"llamacpp.backend={gpu.default_backend}"],
                 snapshot_required=True,
             )
