@@ -19,6 +19,7 @@ from .lemonade import (
     SNAPSHOT_HINT,
     has_lemonade,
     lemond_active,
+    lemonade_gate_error,
     plan_download_model,
     plan_install_model,
     plan_install_server,
@@ -109,6 +110,10 @@ def cmd_install(args: argparse.Namespace) -> int:
             print(f"error: unknown model '{args.model}' (available: {available})", file=sys.stderr)
             return 2
         model = found
+    gate_error = lemonade_gate_error(model)
+    if gate_error:
+        print(f"error: {gate_error}", file=sys.stderr)
+        return 1
     steps = plan_install_model(
         match.gpu,
         model,
@@ -146,6 +151,10 @@ def cmd_ensure_model(args: argparse.Namespace) -> int:
         model = found
     if model is None:
         print("error: GPU matched but no whitelisted model fits this machine", file=sys.stderr)
+        return 1
+    gate_error = lemonade_gate_error(model)
+    if gate_error:
+        print(f"error: {gate_error}", file=sys.stderr)
         return 1
     load_name = model.name or f"{model.repo.split('/')[-1]}-{model.quant}"
     downloaded = downloaded_lemonade_models() if has_lemonade() else None

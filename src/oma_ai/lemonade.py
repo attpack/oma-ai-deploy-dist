@@ -37,6 +37,106 @@ def has_lemonade() -> bool:
     return shutil.which("lemonade") is not None
 
 
+# Per-process cache of a SUCCESSFUL version probe only. The Lemonade version
+# cannot change mid-run (the wizard installs the server before model pick), and
+# `lemonade --version` is a Python CLI startup — re-probing per model in the
+# pick list would add seconds. None (not installed / probe failed) is never
+# cached, so a fresh machine re-probes after the server-install step.
+_VERSION_CACHE: dict[str, str] = {}
+
+
+def get_lemonade_version() -> str | None:
+    """Return the installed Lemonade version string, or None if not installed.
+    
+    Parses `lemonade --version` output. Expected format: version string like
+    "2026.48.3" or "2026.51" (year.month[.patch]). Returns None if the command
+    fails or produces unparseable output. Successful results are cached.
+    """
+    if "version" in _VERSION_CACHE:
+        return _VERSION_CACHE["version"]
+    if not has_lemonade():
+        return None
+    try:
+        proc = subprocess.run(
+            ["lemonade", "--version"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            text=True,
+        )
+        if proc.returncode != 0:
+            return None
+        # Extract version from output; could be "lemonade 2026.48.3" or just "2026.48.3"
+        # Try to find a version-like pattern (digits and dots)
+        import re
+        match = re.search(r'(\d+\.\d+(?:\.\d+)?)', proc.stdout)
+        if match:
+            _VERSION_CACHE["version"] = match.group(1)
+            return match.group(1)
+        return None
+    except (OSError, subprocess.SubprocessError, TimeoutError):
+        return None
+
+
+def version_meets_minimum(installed: str | None, minimum: str) -> bool:
+    """Check if installed version meets or exceeds minimum version.
+    
+    Versions are year.month[.patch] format (e.g., "2026.48.3", "2026.51").
+    Comparison is done component-by-component as integers.
+    
+    Args:
+        installed: The installed version string, or None if not installed
+        minimum: The minimum required version string (e.g., "2026.51")
+    
+    Returns:
+        True if installed >= minimum, False otherwise. An empty minimum means
+        "no gate" and always passes. Returns False if installed is None and a
+        gate exists.
+    """
+    if not minimum:  # empty minimum = no gate
+        return True
+    if installed is None:
+        return False
+    
+    # Parse versions into tuples of ints
+    def parse_version(v: str) -> tuple[int, ...]:
+        try:
+            return tuple(int(x) for x in v.split("."))
+        except (ValueError, AttributeError):
+            return (0,)
+    
+    inst = parse_version(installed)
+    min_v = parse_version(minimum)
+    
+    # Pad shorter tuple with zeros for comparison
+    max_len = max(len(inst), len(min_v))
+    inst_padded = inst + (0,) * (max_len - len(inst))
+    min_padded = min_v + (0,) * (max_len - len(min_v))
+    
+    return inst_padded >= min_padded
+
+
+def lemonade_gate_error(model: ModelSpec) -> str | None:
+    """Refusal message if the installed Lemonade is below model.min_lemonade.
+
+    Returns None when the model has no gate, the gate is satisfied, or Lemonade
+    is not installed yet (the server-install step pulls the latest release, so
+    gating a fresh machine would be a false negative).
+    """
+    if not model.min_lemonade:
+        return None
+    installed = get_lemonade_version()
+    if installed is None:
+        return None
+    if not version_meets_minimum(installed, model.min_lemonade):
+        return (
+            f"{model.id} requires Lemonade >= {model.min_lemonade} "
+            f"(installed: {installed}). Update Lemonade Server first: "
+            f"`omarchy pkg add lemonade-server` (or update via the Omarchy menu)."
+        )
+    return None
+
+
 def lemond_active() -> bool:
     """True if the system lemond.service unit is currently active."""
     try:

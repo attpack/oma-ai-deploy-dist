@@ -304,11 +304,17 @@ def match_gpu(report: SystemReport, whitelist: Whitelist) -> MatchResult:
 
     VRAM is checked at GPU level; per-model min_vram_bytes is informational
     in v1 (llama.cpp can offload to system RAM). min_ram_bytes is enforced.
+    Models with min_lemonade gates are filtered by installed Lemonade version.
     """
     amd_gpus = [g for g in report.gpus if g.vendor == AMD_VENDOR]
     if not amd_gpus:
         return MatchResult(None, None, ["no AMD GPU found via lspci (v1 supports AMD only)"])
     reasons: list[str] = []
+    
+    # Check installed Lemonade version for min_lemonade gates
+    from .lemonade import get_lemonade_version, version_meets_minimum
+    lemonade_version = get_lemonade_version()
+    
     for gpu in amd_gpus:
         for spec in whitelist.gpus:
             if gpu.pci_id not in spec.pci_ids:
@@ -319,15 +325,39 @@ def match_gpu(report: SystemReport, whitelist: Whitelist) -> MatchResult:
                     f"{spec.vram_bytes_min} bytes"
                 )
                 continue
+            # Filter models by RAM fit and Lemonade version gate.
+            # Gate only applies when Lemonade IS installed: on a fresh machine
+            # the server install step pulls the latest release, so a gate would
+            # be a false negative there.
             fitting = [m for m in spec.models if _model_fits_ram(m, report)]
-            fitting.sort(key=lambda m: (not m.default, m.id))
-            if not fitting:
+            
+            gated_out: list[str] = []
+            version_fitting: list[ModelSpec] = []
+            for m in fitting:
+                if (
+                    m.min_lemonade
+                    and lemonade_version is not None
+                    and not version_meets_minimum(lemonade_version, m.min_lemonade)
+                ):
+                    gated_out.append(
+                        f"{m.id}: requires Lemonade >= {m.min_lemonade} "
+                        f"(installed: {lemonade_version}) - update Lemonade Server first"
+                    )
+                else:
+                    version_fitting.append(m)
+            
+            if gated_out:
+                reasons.extend(gated_out)
+            
+            if not version_fitting:
                 reasons.append(
                     f"{gpu.name} [{gpu.pci_id}]: no whitelisted model fits available RAM "
-                    f"({report.ram_bytes} bytes)"
+                    f"({report.ram_bytes} bytes) or Lemonade version ({lemonade_version or 'not installed'})"
                 )
                 return MatchResult(gpu=spec, model=None, reasons=reasons)
-            model = fitting[0]
+            
+            version_fitting.sort(key=lambda m: (not m.default, m.id))
+            model = version_fitting[0]
             return MatchResult(
                 gpu=spec,
                 model=model,

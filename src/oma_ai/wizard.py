@@ -34,6 +34,7 @@ from .detect import SystemReport, detect_system
 from .lemonade import (
     DEFAULT_SERVER_URL,
     Step,
+    lemonade_gate_error,
     plan_install_model,
     plan_install_server,
     verify_server,
@@ -301,9 +302,13 @@ class WizardApp(App):
                 if model.min_vram_bytes
                 else ""
             )
-            self._log(f"  {star} {model.id}  ({model.quant}, {size})")
+            gate_error = lemonade_gate_error(model)
+            mark = " ⚠" if gate_error else ""
+            self._log(f"  {star} {model.id}  ({model.quant}, {size}){mark}")
             if model.notes:
                 self._log(f"      {model.notes}")
+            if gate_error:
+                self._log(f"      ⚠ {gate_error}")
         self._log("")
         self._log("Press the model you want. ★ = the recommended safe default.")
         self._show_bar("bar-model")
@@ -311,6 +316,15 @@ class WizardApp(App):
     def _pick_model(self, model_id: str) -> None:
         model = next((m for m in self._models if m.id == model_id), None)
         if model is None:
+            return
+        gate_error = lemonade_gate_error(model)
+        if gate_error:
+            # Refuse rather than plan a pull that cannot load: the installed
+            # Lemonade's llama.cpp rejects this model's architecture.
+            self._log("")
+            self._log(f"⚠ Cannot install {model.id} yet:")
+            self._log(f"  {gate_error}")
+            self._log("  Pick another model, or update Lemonade Server and re-run.")
             return
         self._chosen = model
         self._set_status("Phase 4/5 · 📦 Install model")
