@@ -138,6 +138,31 @@
           "notes": "Lightweight fast subagent for Hermes delegate_task background jobs."
         },
         {
+          "id": "qwen3-4b-instruct-2507-q4-km",
+          "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+          "quant": "Q4_K_M",
+          "name": "Qwen3-4B-Instruct-2507-GGUF-Q4_K_M",
+          "file": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+          "min_vram_bytes": 3571022944,
+          "min_ram_bytes": 11087215712,
+          "n_layers": 36,
+          "n_kv_heads": 8,
+          "head_dim": 128,
+          "attention_type": "uniform",
+          "vision": false,
+          "role": "hermes-subagent",
+          "needs_offload": false,
+          "kv_safe": false,
+          "pairs_with": [
+            "pi",
+            "hermes"
+          ],
+          "default": false,
+          "known_issues": "2507 is instruct-only (no thinking mode). Floor exception: safe_ctx ~55K on 16 GB (70% KV rule) - below Hermes's 64K floor, fine for the keepalive/subagent role (Hermes runs at the capped ctx); use the Qwen3.5-9B default for full-context coding. Verify the pull registers as Qwen3-4B-Instruct-2507-GGUF-Q4_K_M.",
+          "notes": "Small fast instruct model (2.5 GB): keeps Hermes responsive while VRAM frees up for other work (e.g. an image model). Text-only. Same qwen3 architecture as the 8B fallback (36L/nkv8/hd128, 147456 B/token fp16).",
+          "floor_exception": true
+        },
+        {
           "id": "qwen3-5-9b-uncensored-q6-k",
           "repo": "llmfan46/Qwen3.5-9B-Ultra-Uncensored-Heretic-GGUF",
           "quant": "Q6_K",
